@@ -332,3 +332,43 @@ def evaluate_asset(db: Session, asset: Asset) -> tuple[int, int]:
 
 def scannable_assets(db: Session) -> list[Asset]:
     return list(db.scalars(select(Asset).where(Asset.status == ApprovalStatus.APPROVED)).all())
+
+
+# --- AI remediation (optional) -----------------------------------------------
+
+def remediate_alert(db: Session, alert: FleetAlert, advisor=None, proxy=None) -> bool:
+    """Ask the LLM for remediation text, through the privacy proxy. Returns True if stored.
+
+    Only public facts go out: role, OS release, package + version, CVE, and the public
+    advisory text (redacted). Site IDs, IPs and hostnames stay in the proxy's local store.
+    """
+    from app.ai_advisor.advisor import SydneyAIAdvisor
+    from app.privacy_proxy.proxy import AllowlistPrivacyProxy
+
+    if not settings.llm_enabled:
+        return False
+    row = db.execute(
+        select(Finding, Asset).join(Asset, Asset.id == Finding.asset_id)
+        .where(Finding.cve_id == alert.cve_id, Finding.status == FindingStatus.OPEN,
+               Asset.id.in_(alert.affected_asset_ids or [-1]))
+        .limit(1)
+    ).first()
+    if row is None:
+        return False
+    finding, asset = row
+    advisory = db.scalars(select(Advisory).where(Advisory.advisory_id == finding.advisory_id)).first()
+    proxy = proxy or AllowlistPrivacyProxy()
+    advisor = advisor or SydneyAIAdvisor()
+    corr, request = proxy.sanitize_for_outbound({
+        "site_ids": alert.affected_site_ids, "asset_ids": alert.affected_asset_ids,
+        "hostnames": [asset.hostname] if asset.hostname else [], "ip_addresses": [asset.ip_address],
+        "generic_asset_role": alert.generic_asset_role,
+        "os_family": asset.os_release or asset.os_family or "unknown",
+        "software_version": f"{finding.package_or_cpe.split(':')[4] if finding.package_or_cpe.startswith('cpe:') else finding.package_or_cpe} {finding.installed_version}"[:100],
+        "cve_id": alert.cve_id,
+        "public_advisory_text": (advisory.summary if advisory else "") or f"Public advisory {finding.advisory_id}",
+        "patch_available": bool(finding.patch_available),
+    })
+    output = advisor.generate_remediation(request)
+    alert.remediation_payload = proxy.rehydrate_response(corr, output.model_dump())
+    return True

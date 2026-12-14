@@ -53,6 +53,14 @@ interface ApiAlert {
   status: FleetAlertItem["status"];
   requires_unverified_warning: boolean;
   ui_warning_banner: string | null;
+  remediation: Remediation | null;
+}
+
+interface Remediation {
+  executive_summary: string;
+  remediation_steps: string[];
+  cited_advisory_reference: string;
+  draft_script: { script_type: string; review_banner: string; content: string } | null;
 }
 
 interface AlertFinding {
@@ -157,6 +165,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
   };
 
   const [alerts, setAlerts] = useState<FleetAlertItem[]>([]);
+  const [remediations, setRemediations] = useState<Record<number, Remediation>>({});
   const [sites, setSites] = useState<SiteSummary[]>([]);
   const [openAlert, setOpenAlert] = useState<number | null>(null);
   const [alertFindings, setAlertFindings] = useState<AlertFinding[]>([]);
@@ -165,6 +174,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
     const resp = await fetch("/api/v1/alerts");
     if (resp.status === 401) return onLogout();
     const rows: ApiAlert[] = await resp.json();
+    setRemediations(Object.fromEntries(rows.filter((a) => a.remediation).map((a) => [a.id, a.remediation!])));
     setAlerts(
       rows.map((a) => ({
         id: a.id,
@@ -357,6 +367,22 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
                 <button onClick={() => setAlertStatus(alert.id, "SNOOZED")} className="bg-slate-800 hover:bg-slate-700 px-3 py-1 rounded">Snooze</button>
                 <button onClick={() => setAlertStatus(alert.id, "RESOLVED")} className="bg-slate-800 hover:bg-slate-700 px-3 py-1 rounded">Mark resolved</button>
               </div>
+              {openAlert === alert.id && remediations[alert.id] && (
+                <div className="mt-3 text-sm space-y-2 bg-slate-950/60 rounded-lg p-3">
+                  <p>{remediations[alert.id].executive_summary}</p>
+                  <ol className="list-decimal ml-5 space-y-1">
+                    {remediations[alert.id].remediation_steps.map((step, i) => <li key={i}>{step}</li>)}
+                  </ol>
+                  <p className="text-xs text-slate-400">Source: {remediations[alert.id].cited_advisory_reference}</p>
+                  {remediations[alert.id].draft_script && (
+                    <div>
+                      <div className="text-xs font-semibold text-amber-300">{remediations[alert.id].draft_script!.review_banner}</div>
+                      {/* Rendered as text, never as HTML: React escapes it */}
+                      <pre className="bg-black/60 p-2 rounded text-xs overflow-x-auto whitespace-pre-wrap">{remediations[alert.id].draft_script!.content}</pre>
+                    </div>
+                  )}
+                </div>
+              )}
               {openAlert === alert.id && (
                 <table className="w-full text-left text-xs mt-3">
                   <thead className="text-slate-400">

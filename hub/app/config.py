@@ -17,11 +17,18 @@ class Settings(BaseSettings):
     cookie_secure: bool = True
 
     # Sydney-region Cloud LLM (Zero Data Retention)
-    llm_provider: str = "vertex_ai"  # or "bedrock"
+    # Optional. Leave LLM_PROJECT or LLM_MODEL empty and the hub runs without AI remediation text.
+    # Pick a model ID that Google lists for australia-southeast1 on
+    # https://docs.cloud.google.com/gemini/platform/resources/locations
+    llm_project: str = ""
     llm_region: str = "australia-southeast1"
-    llm_endpoint: str = "https://australia-southeast1-aiplatform.googleapis.com/v1"
-    llm_model: str = "gemini-2.5-pro"
-    llm_api_key: str = ""
+    llm_model: str = ""
+    # Path to a service-account JSON key with roles/aiplatform.user; empty = workload identity
+    google_application_credentials: str = ""
+
+    @property
+    def llm_enabled(self) -> bool:
+        return bool(self.llm_project and self.llm_model)
 
     # Unfixed distro vulnerabilities only raise alerts at or above this distro priority
     # (negligible, low, medium, high, critical). KEV-listed CVEs always alert.

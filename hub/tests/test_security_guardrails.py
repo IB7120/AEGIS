@@ -79,15 +79,29 @@ def test_privacy_proxy_strips_internal_fields_and_blocks_leakage():
     assert "STORE-042" not in dumped
     assert "pos-boh-042" not in dumped
 
-    # Must block internal IP embedded inside advisory text
+    # Structured fields must never carry internal identifiers: refuse outright.
+    # (The original test expected this for advisory text, but pydantic v2 wraps
+    # validator errors in ValidationError, so it never passed.)
     with pytest.raises(PrivacyLeakageError):
         proxy.sanitize_for_outbound({
             "generic_asset_role": "Store Router",
             "os_family": "Cisco IOS XE",
-            "software_version": "17.9.1",
+            "software_version": "17.9.1 on rtr-01.store.internal",
             "cve_id": "CVE-2026-1042",
-            "public_advisory_text": "Observed on internal host 10.42.1.15 at STORE-042.",
+            "public_advisory_text": "Public advisory.",
         })
+
+    # Public advisory text often quotes addresses: redact instead of dropping the advisory
+    _, redacted = proxy.sanitize_for_outbound({
+        "generic_asset_role": "Store Router",
+        "os_family": "Cisco IOS XE",
+        "software_version": "17.9.1",
+        "cve_id": "CVE-2026-1042",
+        "public_advisory_text": "Observed on internal host 10.42.1.15 (fe80::1) at STORE-042.",
+    })
+    assert "10.42.1.15" not in redacted.public_advisory_text
+    assert "fe80::1" not in redacted.public_advisory_text
+    assert "STORE-042" not in redacted.public_advisory_text
 
     rehydrated = proxy.rehydrate_response(corr_id, {"summary": "Patch OpenSSL"})
     assert rehydrated["local_context"]["site_ids"] == ["STORE-042"]
