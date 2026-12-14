@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hub:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: cyber_consultant
+          POSTGRES_USER: dcc_admin
+          POSTGRES_PASSWORD: ci-only-password
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dcc_admin"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: hub
+    env:
+      SECRET_KEY: ci-only-secret-key-that-is-at-least-32-chars
+      REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: hub/requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Unit tests (SQLite)
+        run: pytest -q
+      - name: Migrations match the models (Postgres)
+        env:
+          DATABASE_URL: postgresql+psycopg://dcc_admin:ci-only-password@localhost:5432/cyber_consultant
+        run: |
+          alembic upgrade head
+          alembic check
+
+  agent:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: site-agent
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pytest
+      - run: pytest -q
+
+  frontend:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  images:
+    runs-on: ubuntu-24.04
+    needs: [hub, agent, frontend]
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t aegis-hub ./hub
+      - run: docker build -t aegis-agent ./site-agent
+      - run: docker build -t aegis-frontend ./frontend

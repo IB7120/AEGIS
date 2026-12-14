@@ -4,7 +4,7 @@ import paramiko
 import winrm
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
-from app.database import Asset, AssetRole
+from app.database import ApprovalStatus, Asset, AssetRole
 from app.gatekeeper.classifier import AUTH_ELIGIBLE_ROLES
 from app.scanner.vault_client import ZoneVaultClient
 
@@ -153,26 +153,51 @@ def fetch_windows_hotfixes_readonly(asset: Asset, vault: ZoneVaultClient, zone: 
     return res.std_out.decode("utf-8", errors="ignore")
 
 
+# PCI DSS v4.0.1 req. 11.3.1.2: internal scans must be authenticated, and only systems
+# that are *unable* to accept credentials may be documented as exceptions.
+PCI_CANNOT_ACCEPT = "EXCEPTION: cannot accept credentials"
+PCI_OUT_OF_SCOPE = "OUT OF SCOPE: unmanaged device, not part of the CDE"
+PCI_POLICY_EXCLUDED = "EXCLUDED BY POLICY: compensating control must be documented"
+PCI_GAP = "GAP: accepts credentials but has no authenticated scan"
+PCI_PENDING = "UNCLASSIFIED: approve and classify before assessment"
+
+
+def pci_status(asset: Asset) -> tuple[str, str]:
+    """(status, justification) for one asset, or ("", "") if it had a successful authenticated scan."""
+    if asset.status == ApprovalStatus.BLOCKED_EXCLUDED:
+        return PCI_POLICY_EXCLUDED, asset.auth_exception_reason or "In EXCLUDED_IPS or SENSITIVE_VLANS."
+    if asset.status == ApprovalStatus.BYOD_PASSIVE_ONLY or asset.role == AssetRole.BYOD_MOBILE:
+        return PCI_OUT_OF_SCOPE, "Randomized-MAC personal device; must not be on a CDE network segment."
+    if asset.role == AssetRole.PRINTER:
+        return PCI_CANNOT_ACCEPT, ("Network/receipt printer: no authenticated OS interface for package "
+                                   "inventory; probing raw print ports crashes spoolers.")
+    if asset.status == ApprovalStatus.PENDING_APPROVAL or asset.role in (None, AssetRole.UNKNOWN):
+        return PCI_PENDING, "Not yet classified by an administrator."
+    if asset.role in AUTH_ELIGIBLE_ROLES:
+        if asset.last_scan_at and asset.os_release and not (asset.last_scan_error or "").count("credentialed"):
+            return "", ""
+        return PCI_GAP, asset.auth_exception_reason or "Credentialed scan has not succeeded yet."
+    # Workstations and anything else that runs a normal OS can accept credentials
+    return PCI_GAP, ("Accepts credentials, but this hub has no authenticated scanner for this role yet "
+                     "(Windows patch matching isn't implemented). Cover it with an authenticated scanner.")
+
+
 def generate_pci_exception_log_csv(assets: List[Asset]) -> str:
-    """
-    Generates a PCI DSS v4.0.1 Requirement 11.3.1.2 Authenticated Scan Exception Log
-    for all unauthenticated assets (workstations, printers, BYOD, excluded legacy).
-    """
+    """Every asset without a successful authenticated scan, with a status a QSA can check.
+    GAP rows are not exceptions: they are work to do before an assessment."""
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow([
-        "Site ID", "Asset IP", "MAC Address", "Asset Role",
-        "Scan Status", "Credentialed Scan Eligible", "PCI 11.3.1.2 Exception Justification"
+        "Site ID", "Asset IP", "MAC Address", "Asset Role", "Approval Status",
+        "PCI 11.3.1.2 Status", "Justification / Action", "Last Scan (UTC)",
     ])
-    for asset in assets:
-        if not asset.auth_scan_eligible:
-            writer.writerow([
-                asset.site_id,
-                asset.ip_address,
-                asset.mac_address,
-                asset.role.value,
-                asset.status.value,
-                "NO",
-                asset.auth_exception_reason or "Non-critical endpoint; unauthenticated passive/network monitoring applied.",
-            ])
+    for asset in sorted(assets, key=lambda a: (a.site_id, a.ip_address)):
+        status, why = pci_status(asset)
+        if not status:
+            continue
+        writer.writerow([
+            asset.site_id, asset.ip_address, asset.mac_address,
+            asset.role.value if asset.role else "", asset.status.value if asset.status else "",
+            status, why, asset.last_scan_at.isoformat() if asset.last_scan_at else "never",
+        ])
     return buf.getvalue()
