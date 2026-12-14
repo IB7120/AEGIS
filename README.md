@@ -75,6 +75,10 @@ Off by default. Set `LLM_PROJECT`, `LLM_MODEL` (a Gemini model listed for `austr
 
 `GET /api/v1/compliance/pci-exception-log` exports a CSV with a "PCI 11.3.1.2 Status" column. Only `EXCEPTION` rows are real exceptions: devices that can't accept credentials, such as printers. `GAP` rows are in-scope systems that accept credentials but have no successful authenticated scan; fix those, an assessor won't accept them as exceptions. The other values are `OUT OF SCOPE` (BYOD), `EXCLUDED BY POLICY` (needs a documented compensating control) and `UNCLASSIFIED` (approve & classify first).
 
+## Audit trail & login lockout
+
+Every login, failed login, bulk approval, alert status change, PCI export and agent token change is written to the `audit_events` table. Read it at `GET /api/v1/audit` (admin only). Five failed logins for one username inside 15 minutes lock that username for 15 minutes; a successful login resets the count. The count lives in Postgres, so all 4 API workers enforce the same limit.
+
 ## Development
 
 ```sh

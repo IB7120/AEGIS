@@ -69,14 +69,31 @@ def refresh_intel() -> dict:
     return result
 
 
+class _VaultUnavailable:
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+    def get_readonly_credential(self, zone: str, protocol: str) -> dict:
+        raise RuntimeError(f"Vault unavailable: {self.reason}")
+
+
 @celery.task
 def scan_fleet() -> dict:
     from app import pipeline
+    from app.scanner.vault_client import ZoneVaultClient
+
+    # One Vault login per cycle, not per host. If Vault is down or unset, nmap still
+    # runs and each credentialed host records why its inventory was skipped.
+    try:
+        vault = ZoneVaultClient()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Vault unavailable, credentialed scans skipped: %s", exc)
+        vault = _VaultUnavailable(str(exc))
 
     scanned, errors = 0, 0
     with _session() as db:
         for asset in pipeline.scannable_assets(db):
-            if pipeline.scan_asset(db, asset):
+            if pipeline.scan_asset(db, asset, vault=vault):
                 errors += 1
             scanned += 1
             db.commit()
