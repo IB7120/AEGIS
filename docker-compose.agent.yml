@@ -6,8 +6,7 @@ services:
     cap_drop:
       - ALL
     cap_add:
-      - NET_RAW
-      - NET_ADMIN
+      - NET_RAW   # raw sockets for passive capture; nothing else
     read_only: true
     env_file: .env
     environment:
