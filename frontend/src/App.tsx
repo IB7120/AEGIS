@@ -3,18 +3,68 @@ import ReactFlow, { Background, Controls, Node, Edge } from "reactflow";
 import "reactflow/dist/style.css";
 import type { FleetAlertItem, PendingAsset } from "./types";
 
-const initialNodes: Node[] = [
-  { id: "ho", position: { x: 250, y: 20 }, data: { label: "Head Office Hub (Sydney)" }, style: { background: "#1e293b", color: "#fff", borderRadius: 8 } },
-  { id: "s1", position: { x: 60, y: 150 }, data: { label: "Store-001 (Parramatta) — 14 Assets" } },
-  { id: "s2", position: { x: 260, y: 150 }, data: { label: "Store-042 (Melbourne) — 11 Assets" } },
-  { id: "s3", position: { x: 460, y: 150 }, data: { label: "Store-118 (Brisbane) — 16 Assets" } },
-];
+const SEVERITY_STYLE: Record<FleetAlertItem["severity"], string> = {
+  CRITICAL: "bg-red-600",
+  HIGH: "bg-orange-600",
+  MEDIUM: "bg-amber-600",
+  LOW: "bg-slate-600",
+};
 
-const initialEdges: Edge[] = [
-  { id: "e-ho-s1", source: "ho", target: "s1", animated: true, label: "TLS/VPN" },
-  { id: "e-ho-s2", source: "ho", target: "s2", animated: true, label: "TLS/VPN" },
-  { id: "e-ho-s3", source: "ho", target: "s3", animated: true, label: "TLS/VPN" },
-];
+interface SiteSummary {
+  site_id: string;
+  assets: number;
+  pending: number;
+  open_findings: number;
+}
+
+function buildTopology(sites: SiteSummary[]): { nodes: Node[]; edges: Edge[] } {
+  const perRow = 8;
+  const nodes: Node[] = [
+    {
+      id: "hub",
+      position: { x: (Math.min(sites.length, perRow) * 190) / 2 - 90, y: 0 },
+      data: { label: "Head Office Hub" },
+      style: { background: "#1e293b", color: "#fff", borderRadius: 8 },
+    },
+  ];
+  const edges: Edge[] = [];
+  sites.forEach((site, i) => {
+    const id = `site-${site.site_id}`;
+    const risky = site.open_findings > 0;
+    nodes.push({
+      id,
+      position: { x: (i % perRow) * 190, y: 130 + Math.floor(i / perRow) * 110 },
+      data: { label: `${site.site_id}: ${site.assets} assets, ${site.open_findings} findings, ${site.pending} pending` },
+      style: { borderColor: risky ? "#f87171" : "#475569", width: 170, fontSize: 11 },
+    });
+    edges.push({ id: `e-${id}`, source: "hub", target: id, label: "TLS" });
+  });
+  return { nodes, edges };
+}
+
+interface ApiAlert {
+  id: number;
+  cve_id: string;
+  title: string;
+  severity: FleetAlertItem["severity"];
+  composite_risk_score: number;
+  in_cisa_kev: boolean;
+  affected_site_ids: string[];
+  status: FleetAlertItem["status"];
+  requires_unverified_warning: boolean;
+  ui_warning_banner: string | null;
+}
+
+interface AlertFinding {
+  asset_id: number;
+  site_id: string;
+  ip_address: string;
+  hostname: string | null;
+  package: string;
+  installed_version: string;
+  fixed_version: string | null;
+  advisory_id: string | null;
+}
 
 interface ApiAsset {
   id: number;
@@ -106,30 +156,58 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
     onLogout();
   };
 
-  const [alerts] = useState<FleetAlertItem[]>([
-    {
-      id: 1,
-      cveId: "CVE-2026-1042",
-      title: "CVE-2026-1042 affecting 118 Store Routers across 118 sites",
-      severity: "CRITICAL",
-      compositeScore: 94,
-      inCisaKev: true,
-      affectedSites: 118,
-      status: "NEW",
-    },
-    {
-      id: 2,
-      cveId: "CVE-2026-9901",
-      title: "CVE-2026-9901 (Zero-Day) affecting 4 Head Office Servers",
-      severity: "CRITICAL",
-      compositeScore: 88,
-      inCisaKev: false,
-      affectedSites: 1,
-      status: "NEW",
-      requiresUnverifiedWarning: true,
-      uiWarningBanner: "Unverified AI Mitigation — Admin Review Required",
-    },
-  ]);
+  const [alerts, setAlerts] = useState<FleetAlertItem[]>([]);
+  const [sites, setSites] = useState<SiteSummary[]>([]);
+  const [openAlert, setOpenAlert] = useState<number | null>(null);
+  const [alertFindings, setAlertFindings] = useState<AlertFinding[]>([]);
+
+  const loadAlerts = useCallback(async () => {
+    const resp = await fetch("/api/v1/alerts");
+    if (resp.status === 401) return onLogout();
+    const rows: ApiAlert[] = await resp.json();
+    setAlerts(
+      rows.map((a) => ({
+        id: a.id,
+        cveId: a.cve_id,
+        title: a.title,
+        severity: a.severity,
+        compositeScore: Math.round(a.composite_risk_score),
+        inCisaKev: a.in_cisa_kev,
+        affectedSites: a.affected_site_ids.length,
+        status: a.status,
+        requiresUnverifiedWarning: a.requires_unverified_warning,
+        uiWarningBanner: a.ui_warning_banner ?? undefined,
+      })),
+    );
+  }, [onLogout]);
+
+  const loadSites = useCallback(async () => {
+    const resp = await fetch("/api/v1/sites");
+    if (resp.ok) setSites(await resp.json());
+  }, []);
+
+  useEffect(() => {
+    loadAlerts();
+    loadSites();
+  }, [loadAlerts, loadSites]);
+
+  const setAlertStatus = async (id: number, status: FleetAlertItem["status"]) => {
+    await fetch(`/api/v1/alerts/${id}/status`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status }),
+    });
+    await loadAlerts();
+  };
+
+  const toggleFindings = async (id: number) => {
+    if (openAlert === id) return setOpenAlert(null);
+    const resp = await fetch(`/api/v1/alerts/${id}/findings`);
+    setAlertFindings(resp.ok ? await resp.json() : []);
+    setOpenAlert(id);
+  };
+
+  const topology = buildTopology(sites);
 
   const handleBulkApprove = async () => {
     await fetch("/api/v1/gatekeeper/bulk-approve", {
@@ -178,7 +256,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
 
       {activeTab === "topology" && (
         <div className="h-[500px] bg-slate-900 rounded-xl border border-slate-800 overflow-hidden">
-          <ReactFlow nodes={initialNodes} edges={initialEdges} fitView>
+          <ReactFlow nodes={topology.nodes} edges={topology.edges} fitView>
             <Background />
             <Controls />
           </ReactFlow>
@@ -249,24 +327,55 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
 
       {activeTab === "alerts" && (
         <div className="space-y-4">
+          {alerts.length === 0 && (
+            <p className="text-slate-400 text-sm">No open fleet alerts. Alerts appear after the nightly scan, or run one from the README.</p>
+          )}
           {alerts.map((alert) => (
             <div key={alert.id} className="bg-slate-900 rounded-xl border border-slate-800 p-5">
-              {alert.requiresUnverifiedWarning && (
+              {alert.requiresUnverifiedWarning && alert.uiWarningBanner && (
                 <div className="mb-3 bg-amber-950/80 border border-amber-500 text-amber-200 px-4 py-2 rounded-lg text-sm font-semibold">
-                  ⚠️ {alert.uiWarningBanner}
+                  {alert.uiWarningBanner}
                 </div>
               )}
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-4">
                 <div>
-                  <span className="bg-red-600 text-white text-xs font-bold px-2 py-0.5 rounded mr-2">{alert.severity}</span>
+                  <span className={`${SEVERITY_STYLE[alert.severity]} text-white text-xs font-bold px-2 py-0.5 rounded mr-2`}>{alert.severity}</span>
                   {alert.inCisaKev && <span className="bg-purple-600 text-white text-xs font-bold px-2 py-0.5 rounded mr-2">CISA KEV</span>}
+                  {alert.status !== "NEW" && <span className="text-xs text-slate-400 mr-2">{alert.status}</span>}
                   <span className="font-semibold text-base">{alert.title}</span>
                 </div>
-                <div className="text-right">
+                <div className="text-right shrink-0">
                   <div className="text-xs text-slate-400">Composite Risk Score</div>
                   <div className="text-xl font-bold text-red-400">{alert.compositeScore}/100</div>
                 </div>
               </div>
+              <div className="flex gap-2 mt-3 text-xs">
+                <button onClick={() => toggleFindings(alert.id)} className="bg-slate-800 hover:bg-slate-700 px-3 py-1 rounded">
+                  {openAlert === alert.id ? "Hide affected assets" : "Show affected assets"}
+                </button>
+                <button onClick={() => setAlertStatus(alert.id, "ACKNOWLEDGED")} className="bg-slate-800 hover:bg-slate-700 px-3 py-1 rounded">Acknowledge</button>
+                <button onClick={() => setAlertStatus(alert.id, "SNOOZED")} className="bg-slate-800 hover:bg-slate-700 px-3 py-1 rounded">Snooze</button>
+                <button onClick={() => setAlertStatus(alert.id, "RESOLVED")} className="bg-slate-800 hover:bg-slate-700 px-3 py-1 rounded">Mark resolved</button>
+              </div>
+              {openAlert === alert.id && (
+                <table className="w-full text-left text-xs mt-3">
+                  <thead className="text-slate-400">
+                    <tr><th className="py-1">Site</th><th>Host</th><th>Package</th><th>Installed</th><th>Fixed in</th><th>Advisory</th></tr>
+                  </thead>
+                  <tbody>
+                    {alertFindings.map((f) => (
+                      <tr key={`${f.asset_id}-${f.package}`} className="border-t border-slate-800/60">
+                        <td className="py-1">{f.site_id}</td>
+                        <td className="font-mono">{f.hostname || f.ip_address}</td>
+                        <td className="font-mono">{f.package}</td>
+                        <td className="font-mono">{f.installed_version}</td>
+                        <td className="font-mono">{f.fixed_version ?? "no fix yet"}</td>
+                        <td>{f.advisory_id}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
             </div>
           ))}
         </div>

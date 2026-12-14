@@ -1,0 +1,334 @@
+"""The scan -> match -> alert pipeline. Celery tasks in celery_app.py call these.
+
+Every function takes a SQLAlchemy session and commits nothing itself, so tests
+can run the whole chain inside one transaction.
+"""
+import logging
+from collections import defaultdict
+from datetime import datetime, timezone
+from typing import Iterable, Optional
+
+import httpx
+from sqlalchemy import delete, or_, select
+from sqlalchemy.orm import Session
+
+from app.alerts.engine import calculate_composite_risk_score, determine_dispatch_tier
+from app.config import settings
+from app.database import (
+    Advisory, AlertStatus, ApprovalStatus, Asset, CveIntel, Finding, FindingStatus, FleetAlert,
+)
+from app.gatekeeper.classifier import AUTH_ELIGIBLE_ROLES
+from app.threat_intel import feeds, osv
+from app.vuln_engine.cpe import normalize_cpe, parse_cpe
+from app.vuln_engine.matcher import AdvisoryRange, Match, dedupe, match_cpes, match_packages
+
+log = logging.getLogger("dcc.pipeline")
+
+SEVERITY_RANK = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# --- Threat intel refresh ----------------------------------------------------
+
+def _ecosystem_scope(prefixes: list[str]):
+    """SQL filter for an OS release's OSV ecosystems ("Red Hat:enterprise_linux:9::" is a prefix)."""
+    return or_(*[Advisory.ecosystem.startswith(p) if p.endswith(":") else Advisory.ecosystem == p
+                 for p in prefixes])
+
+
+def fleet_inventory(db: Session) -> tuple[dict[str, set[str]], set[str]]:
+    """(os_release -> package names advisories would use, set of CPE 2.3 strings)."""
+    packages: dict[str, set[str]] = defaultdict(set)
+    cpes: set[str] = set()
+    for asset in db.scalars(select(Asset)).all():
+        if asset.os_release:
+            names = asset.source_packages if asset.package_scheme == "deb" else asset.installed_packages
+            packages[asset.os_release].update((names or {}).keys())
+        for raw in asset.cpes or []:
+            norm = normalize_cpe(raw)
+            if norm:
+                cpes.add(norm)
+    return packages, cpes
+
+
+def refresh_kev(db: Session, client: httpx.Client) -> int:
+    kev = feeds.fetch_cisa_kev(client)
+    existing = {row.cve_id: row for row in db.scalars(select(CveIntel)).all()}
+    for cve_id, row in existing.items():
+        if row.in_kev and cve_id not in kev:
+            row.in_kev = False
+    for cve_id, added in kev.items():
+        row = existing.get(cve_id)
+        if row is None:
+            db.add(CveIntel(cve_id=cve_id, in_kev=True, kev_date_added=added))
+        elif not row.in_kev:
+            row.in_kev, row.kev_date_added = True, added
+    return len(kev)
+
+
+def store_advisories(db: Session, source: str, scope_filter, rows: Iterable[dict]) -> int:
+    """Replace one slice of the advisory table (one release or one CPE product) atomically."""
+    db.execute(delete(Advisory).where(Advisory.source == source, scope_filter))
+    seen: set[tuple] = set()
+    count = 0
+    for row in rows:
+        key = (row["advisory_id"], row["ecosystem"], row["package"], row["range_index"])
+        if key in seen:
+            continue
+        seen.add(key)
+        db.add(Advisory(**row))
+        count += 1
+    return count
+
+
+def refresh_distro_advisories(db: Session, client: httpx.Client,
+                              packages_by_release: dict[str, set[str]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for release, names in packages_by_release.items():
+        osv_eco, prefixes = osv.ecosystem_prefixes(release)
+        if not osv_eco:
+            log.info("No distro advisory feed for %s; CPE matching only", release)
+            continue
+        scheme = osv.scheme_for(release)
+        # Keep only packages the fleet actually runs; Ubuntu alone has ~80,000 records
+        rows = (r for r in osv.download_and_parse(osv_eco, prefixes, scheme, client) if r["package"] in names)
+        counts[release] = store_advisories(db, "osv", _ecosystem_scope(prefixes), rows)
+    return counts
+
+
+def refresh_cpe_advisories(db: Session, client: httpx.Client, cpes: set[str]) -> int:
+    total = 0
+    by_product: dict[str, list[str]] = defaultdict(list)
+    for c in cpes:
+        parsed = parse_cpe(c)
+        if parsed and parsed.version:
+            by_product[parsed.product_key].append(c)
+    for product_key, product_cpes in by_product.items():
+        rows: list[dict] = []
+        for cpe in product_cpes:
+            rows.extend(feeds.fetch_nvd_for_cpe(client, cpe))
+        total += store_advisories(db, "nvd", Advisory.package == product_key, rows)
+    return total
+
+
+def refresh_epss(db: Session, client: httpx.Client) -> int:
+    cves = set(db.scalars(select(Finding.cve_id).where(Finding.status == FindingStatus.OPEN)).all())
+    if not cves:
+        return 0
+    scores = feeds.fetch_first_epss(client, cves)
+    existing = {r.cve_id: r for r in db.scalars(select(CveIntel).where(CveIntel.cve_id.in_(cves))).all()}
+    for cve_id, score in scores.items():
+        row = existing.get(cve_id)
+        if row is None:
+            db.add(CveIntel(cve_id=cve_id, epss=score))
+        else:
+            row.epss = score
+    return len(scores)
+
+
+# --- Matching ----------------------------------------------------------------
+
+def _to_range(a: Advisory) -> AdvisoryRange:
+    return AdvisoryRange(
+        advisory_id=a.advisory_id, cve_ids=a.cve_ids or [], package=a.package, scheme=a.scheme,
+        introduced=a.introduced, introduced_inclusive=a.introduced_inclusive if a.introduced_inclusive is not None else True,
+        fixed=a.fixed, last_affected=a.last_affected, versions=tuple(a.versions or ()), summary=a.summary or "",
+        priority=a.distro_priority,
+    )
+
+
+def match_asset(db: Session, asset: Asset) -> list[Match]:
+    matches: list[Match] = []
+    if asset.os_release:
+        _, prefixes = osv.ecosystem_prefixes(asset.os_release)
+        installed = asset.source_packages if asset.package_scheme == "deb" else asset.installed_packages
+        installed = installed or {}
+        if prefixes and installed:
+            rows = db.scalars(select(Advisory).where(
+                Advisory.source == "osv", _ecosystem_scope(prefixes), Advisory.package.in_(list(installed))
+            )).all()
+            matches += match_packages(installed, (_to_range(r) for r in rows))
+    product_keys = {p.product_key for p in (parse_cpe(c) for c in asset.cpes or []) if p}
+    if product_keys:
+        rows = db.scalars(select(Advisory).where(
+            Advisory.source == "nvd", Advisory.package.in_(product_keys)
+        )).all()
+        matches += match_cpes(asset.cpes or [], (_to_range(r) for r in rows))
+    return dedupe(matches)
+
+
+def record_findings(db: Session, asset: Asset, matches: list[Match]) -> tuple[int, int]:
+    """Upsert open findings and auto-resolve ones the latest scan no longer sees.
+    Returns (open_count, newly_resolved_count)."""
+    now = _now()
+    current = {(m.cve_id, m.package_or_cpe): m for m in matches}
+    existing = {(f.cve_id, f.package_or_cpe): f for f in
+                db.scalars(select(Finding).where(Finding.asset_id == asset.id)).all()}
+    for key, m in current.items():
+        f = existing.get(key)
+        if f is None:
+            db.add(Finding(asset_id=asset.id, cve_id=m.cve_id, advisory_id=m.advisory_id,
+                           package_or_cpe=m.package_or_cpe, installed_version=m.installed_version,
+                           fixed_version=m.fixed_version, patch_available=m.patch_available,
+                           distro_priority=m.priority, first_seen=now, last_seen=now))
+        else:
+            f.installed_version, f.fixed_version = m.installed_version, m.fixed_version
+            f.patch_available, f.last_seen = m.patch_available, now
+            f.distro_priority = m.priority
+            if f.status == FindingStatus.RESOLVED:
+                f.status, f.resolved_at = FindingStatus.OPEN, None
+    resolved = 0
+    for key, f in existing.items():
+        if key not in current and f.status == FindingStatus.OPEN:
+            f.status, f.resolved_at = FindingStatus.RESOLVED, now
+            resolved += 1
+    db.flush()
+    return len(current), resolved
+
+
+# --- Fleet alerts ------------------------------------------------------------
+
+PRIORITY_RANK = {"negligible": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+
+
+def alert_worthy(finding: Finding, intel: Optional[CveIntel]) -> bool:
+    """Every finding is recorded, but not every one becomes an alert.
+
+    A finding with a published fix always alerts: there's an action to take.
+    One with no fix yet only alerts if attackers are using it (CISA KEV) or the
+    distro rates it at least ALERT_UNFIXED_MIN_PRIORITY. Otherwise a fresh Ubuntu
+    server raises ~3,000 alerts for deferred, low-priority issues no one can patch.
+    """
+    if finding.patch_available or (intel and intel.in_kev):
+        return True
+    threshold = PRIORITY_RANK.get(settings.alert_unfixed_min_priority, 3)
+    return PRIORITY_RANK.get((finding.distro_priority or "").lower(), -1) >= threshold
+
+
+def rebuild_alerts(db: Session) -> list[tuple[FleetAlert, str]]:
+    """Recompute every fleet alert from open findings.
+
+    Returns (alert, reason) pairs that need a notification: a new alert, a reopened
+    one, a severity increase, or a CVE newly added to CISA KEV. Unchanged alerts
+    produce nothing, so a nightly rescan doesn't re-page anyone.
+    """
+    rows = db.execute(
+        select(Finding, Asset).join(Asset, Asset.id == Finding.asset_id)
+        .where(Finding.status == FindingStatus.OPEN)
+    ).all()
+    intel = {r.cve_id: r for r in db.scalars(select(CveIntel)).all()}
+
+    groups: dict[str, dict] = {}
+    for finding, asset in rows:
+        ci = intel.get(finding.cve_id)
+        if not alert_worthy(finding, ci):
+            continue
+        role = asset.role.value if asset.role else "Unclassified Device"
+        key = f"{finding.cve_id}::{role}"
+        g = groups.setdefault(key, {"cve": finding.cve_id, "role": role, "sites": set(), "assets": set(),
+                                    "score": 0.0, "severity": "LOW", "patch": True})
+        score, severity = calculate_composite_risk_score(
+            bool(ci and ci.in_kev), ci.epss if ci else 0.0, bool(asset.internet_exposed), asset.criticality or 5)
+        g["sites"].add(asset.site_id)
+        g["assets"].add(asset.id)
+        g["patch"] = g["patch"] and bool(finding.patch_available)
+        if score > g["score"]:
+            g["score"] = score
+        if SEVERITY_RANK[severity] > SEVERITY_RANK[g["severity"]]:
+            g["severity"] = severity
+
+    existing = {a.dedup_key: a for a in db.scalars(select(FleetAlert)).all()}
+    notify: list[tuple[FleetAlert, str]] = []
+    for key, g in groups.items():
+        ci = intel.get(g["cve"])
+        in_kev = bool(ci and ci.in_kev)
+        n_assets, n_sites = len(g["assets"]), len(g["sites"])
+        title = (f"{g['cve']} affecting {n_assets} {g['role']}{'s' if n_assets != 1 else ''} "
+                 f"across {n_sites} site{'s' if n_sites != 1 else ''}")
+        alert = existing.get(key)
+        if alert is None:
+            alert = FleetAlert(dedup_key=key, cve_id=g["cve"], generic_asset_role=g["role"],
+                               status=AlertStatus.NEW, title=title, severity=g["severity"])
+            db.add(alert)
+            reason = "new"
+        else:
+            reason = ""
+            if alert.status == AlertStatus.RESOLVED:
+                alert.status, reason = AlertStatus.NEW, "reopened"
+            elif SEVERITY_RANK[g["severity"]] > SEVERITY_RANK.get(alert.severity, 0):
+                reason = f"escalated {alert.severity} to {g['severity']}"
+                if alert.status == AlertStatus.SNOOZED:
+                    alert.status = AlertStatus.NEW
+            elif in_kev and not alert.in_kev:
+                reason = "added to CISA KEV"
+        alert.title = title
+        alert.affected_site_ids = sorted(g["sites"])
+        alert.affected_asset_ids = sorted(g["assets"])
+        alert.composite_risk_score = g["score"]
+        alert.severity = g["severity"]
+        alert.in_cisa_kev = in_kev
+        alert.epss_score = ci.epss if ci else 0.0
+        alert.patch_available = g["patch"]
+        if reason:
+            notify.append((alert, reason))
+
+    for key, alert in existing.items():
+        if key not in groups and alert.status != AlertStatus.RESOLVED:
+            alert.status = AlertStatus.RESOLVED
+            alert.affected_asset_ids, alert.affected_site_ids = [], []
+    db.flush()
+    return notify
+
+
+def dispatch_tier(alert: FleetAlert) -> str:
+    return determine_dispatch_tier(alert.severity, bool(alert.in_cisa_kev))
+
+
+# --- Scanning ----------------------------------------------------------------
+
+def scan_asset(db: Session, asset: Asset, vault=None, nmap_runner=None, inventory_runner=None) -> Optional[str]:
+    """Active + credentialed scan of one approved asset. Returns an error string or None.
+
+    The runners are injectable so tests (and demo mode) never touch a real network.
+    """
+    from app.scanner.active_nmap import run_gated_active_scan
+    from app.scanner.auth_readonly import collect_linux_inventory
+
+    nmap_runner = nmap_runner or run_gated_active_scan
+    inventory_runner = inventory_runner or collect_linux_inventory
+    errors = []
+    try:
+        result = nmap_runner(asset, settings.excluded_ips, settings.sensitive_vlans)
+        asset.open_ports = result["open_ports"]
+        asset.cpes = sorted({c for c in (normalize_cpe(x) for x in result["cpes"]) if c})
+    except Exception as exc:  # noqa: BLE001 - one failed host must not stop the fleet scan
+        errors.append(f"nmap: {exc}")
+
+    if asset.role in AUTH_ELIGIBLE_ROLES:
+        try:
+            if vault is None:
+                from app.scanner.vault_client import ZoneVaultClient
+                vault = ZoneVaultClient()
+            inv = inventory_runner(asset, vault)
+            asset.os_release, asset.package_scheme = inv.os_release, inv.scheme
+            asset.os_family = inv.os_release or asset.os_family
+            asset.installed_packages, asset.source_packages = inv.packages, inv.source_packages
+            asset.auth_exception_reason = None
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"credentialed: {exc}")
+            asset.auth_exception_reason = f"Credentialed scan failed: {exc}"[:1000]
+
+    asset.last_scan_at = _now()
+    asset.last_scan_error = "; ".join(errors) or None
+    return asset.last_scan_error
+
+
+def evaluate_asset(db: Session, asset: Asset) -> tuple[int, int]:
+    return record_findings(db, asset, match_asset(db, asset))
+
+
+def scannable_assets(db: Session) -> list[Asset]:
+    return list(db.scalars(select(Asset).where(Asset.status == ApprovalStatus.APPROVED)).all())
