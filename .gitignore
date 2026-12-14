@@ -5,3 +5,4 @@ node_modules/
 dist/
 .pytest_cache/
 certs/
+secrets/

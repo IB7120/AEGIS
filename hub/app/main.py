@@ -20,7 +20,7 @@ from app.gatekeeper.classifier import (
 )
 from app.scanner.auth_readonly import generate_pci_exception_log_csv
 
-app = FastAPI(title="Digital Cybersecurity Consultant — Retail Hub API", version="1.1.0")
+app = FastAPI(title="AEGIS Retail Security Hub API", version="1.1.0")
 
 UNKNOWN_IP = "0.0.0.0"
 log = logging.getLogger("dcc.api")
