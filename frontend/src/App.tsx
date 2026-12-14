@@ -104,7 +104,7 @@ function LoginForm({ onLogin }: { onLogin: (username: string) => void }) {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center">
       <form onSubmit={submit} className="bg-slate-900 border border-slate-800 rounded-xl p-6 w-80 space-y-3">
-        <h1 className="text-lg font-semibold">Digital Cybersecurity Consultant</h1>
+        <h1 className="text-lg font-semibold">AEGIS</h1>
         <input className="w-full bg-slate-800 rounded px-3 py-2 text-sm" placeholder="Username" autoComplete="username"
           value={username} onChange={(e) => setUsername(e.target.value)} />
         <input className="w-full bg-slate-800 rounded px-3 py-2 text-sm" placeholder="Password" type="password"
@@ -237,7 +237,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
     <div className="min-h-screen bg-slate-950 text-slate-100 p-6 font-sans">
       <header className="flex flex-wrap items-center justify-between border-b border-slate-800 pb-4 mb-6">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Digital Cybersecurity Consultant</h1>
+          <h1 className="text-2xl font-bold tracking-tight">AEGIS</h1>
           <p className="text-sm text-slate-400">Multi-Site Retail Security Hub • Sydney Residency (australia-southeast1)</p>
         </div>
         <div className="flex gap-3">
