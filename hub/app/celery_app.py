@@ -108,7 +108,24 @@ def evaluate_and_alert() -> dict:
         db.commit()
         sent = notify_changes(db, changes, client)
         db.commit()
+        for alert, _ in changes:
+            if settings.llm_enabled and alert.severity in ("CRITICAL", "HIGH"):
+                generate_remediation.delay(alert.id)
     return {"open_findings": open_total, "alert_changes": len(changes), "notifications": sent}
+
+
+@celery.task(autoretry_for=(httpx.HTTPError,), retry_backoff=60, max_retries=3)
+def generate_remediation(alert_id: int) -> bool:
+    from app import pipeline
+    from app.database import FleetAlert
+
+    with _session() as db:
+        alert = db.get(FleetAlert, alert_id)
+        if alert is None:
+            return False
+        stored = pipeline.remediate_alert(db, alert)
+        db.commit()
+        return stored
 
 
 @celery.task

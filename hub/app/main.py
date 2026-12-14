@@ -226,6 +226,7 @@ class AlertOut(BaseModel):
     status: AlertStatus
     requires_unverified_warning: bool = False
     ui_warning_banner: Optional[str] = None
+    remediation: Optional[dict] = None
 
     model_config = {"from_attributes": True}
 
@@ -247,6 +248,9 @@ def list_alerts(
     for a in db.scalars(query).all():
         item = AlertOut.model_validate(a)
         payload = a.remediation_payload or {}
+        if payload:
+            # local_context holds internal identifiers for the hub's own use; keep it off the wire
+            item.remediation = {k: v for k, v in payload.items() if k != "local_context"}
         item.requires_unverified_warning = bool(payload.get("requires_unverified_warning")) or a.patch_available is False
         item.ui_warning_banner = payload.get("ui_warning_banner") or (
             "No vendor patch yet: containment only, admin review required" if a.patch_available is False else None)
