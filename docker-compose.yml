@@ -41,7 +41,7 @@ services:
     depends_on:
       - postgres
       - redis
-    command: celery -A app.celery_app worker --loglevel=info --concurrency=4
+    command: celery -A app.celery_app:celery worker --loglevel=info --concurrency=4
 
   celery-beat:
     build: ./hub
@@ -49,7 +49,7 @@ services:
     env_file: .env
     depends_on:
       - redis
-    command: celery -A app.celery_app beat --loglevel=info
+    command: celery -A app.celery_app:celery beat --loglevel=info
 
   frontend:
     build: ./frontend
