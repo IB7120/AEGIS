@@ -1,0 +1,40 @@
+from pydantic_settings import BaseSettings
+from typing import List
+
+
+class Settings(BaseSettings):
+    database_url: str
+    redis_url: str
+    vault_addr: str = "https://vault.internal.retail.local:8200"
+    vault_token: str = ""
+    vault_mount_point: str = "secret"
+
+    # Sydney-region Cloud LLM (Zero Data Retention)
+    llm_provider: str = "vertex_ai"  # or "bedrock"
+    llm_region: str = "australia-southeast1"
+    llm_endpoint: str = "https://australia-southeast1-aiplatform.googleapis.com/v1"
+    llm_model: str = "gemini-2.5-pro"
+    llm_api_key: str = ""
+
+    # Hardcoded Legacy & Network Exclusions
+    excluded_ips: List[str] = []       # e.g., ["10.10.50.0/24", "10.0.1.99"]
+    sensitive_vlans: List[int] = []    # e.g., [99, 150, 200]
+
+    # Threat Intel APIs
+    nvd_api_key: str = ""
+    github_token: str = ""
+
+    # Alerting Channels
+    teams_webhook_url: str = ""
+    slack_webhook_url: str = ""
+    pagerduty_routing_key: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_from: str = "sec-consultant@retail.local"
+    smtp_recipients: List[str] = []
+
+    class Config:
+        env_file = ".env"
+
+
+settings = Settings()
