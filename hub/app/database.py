@@ -1,11 +1,19 @@
 import enum
 from datetime import datetime, timezone
+from functools import lru_cache
+from typing import Iterator
+
 from sqlalchemy import (
-    Boolean, Column, DateTime, Enum, Float, ForeignKey, Integer, JSON, String, Text, create_engine
+    Boolean, Column, DateTime, Enum, Float, Integer, JSON, String, Text, UniqueConstraint, create_engine
 )
-from sqlalchemy.orm import declarative_base, relationship, sessionmaker
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
 Base = declarative_base()
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 class ApprovalStatus(str, enum.Enum):
@@ -35,11 +43,14 @@ class AlertStatus(str, enum.Enum):
 
 class Asset(Base):
     __tablename__ = "assets"
+    # One row per device per store. A MAC can legitimately appear at two sites
+    # (a laptop that moves between stores), so uniqueness is per site.
+    __table_args__ = (UniqueConstraint("site_id", "mac_address", name="uq_asset_site_mac"),)
 
     id = Column(Integer, primary_key=True)
     site_id = Column(String(64), index=True, nullable=False)
     ip_address = Column(String(45), index=True, nullable=False)
-    mac_address = Column(String(17), unique=True, index=True, nullable=False)
+    mac_address = Column(String(17), index=True, nullable=False)
     hostname = Column(String(255), nullable=True)
     vlan_id = Column(Integer, nullable=True)
     dhcp_fingerprint = Column(String(255), nullable=True)
@@ -53,7 +64,9 @@ class Asset(Base):
     installed_packages = Column(JSON, default=dict)
     auth_scan_eligible = Column(Boolean, default=False)
     auth_exception_reason = Column(Text, nullable=True)
-    last_seen = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    mdns_services = Column(JSON, default=list)
+    first_seen = Column(DateTime(timezone=True), default=_utcnow)
+    last_seen = Column(DateTime(timezone=True), default=_utcnow)
 
 
 class FleetAlert(Base):
@@ -72,5 +85,31 @@ class FleetAlert(Base):
     epss_score = Column(Float, default=0.0)
     status = Column(Enum(AlertStatus), default=AlertStatus.NEW, nullable=False)
     remediation_payload = Column(JSON, nullable=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+@lru_cache(maxsize=1)
+def get_engine() -> Engine:
+    """Built on first use so importing the models never needs DATABASE_URL."""
+    from app.config import settings
+
+    return create_engine(settings.database_url, pool_pre_ping=True)
+
+
+@lru_cache(maxsize=1)
+def get_sessionmaker() -> sessionmaker:
+    return sessionmaker(bind=get_engine(), expire_on_commit=False)
+
+
+def get_db() -> Iterator[Session]:
+    """FastAPI dependency: one session per request, committed on success."""
+    db = get_sessionmaker()()
+    try:
+        yield db
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
