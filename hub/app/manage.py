@@ -17,7 +17,7 @@ import sys
 from sqlalchemy import select, update
 
 from app.auth import create_agent_token, hash_password
-from app.database import AdminUser, AgentToken, get_sessionmaker
+from app.database import AdminUser, AgentToken, audit, get_sessionmaker
 
 MIN_PASSWORD_LEN = 14
 
@@ -49,14 +49,17 @@ def main(argv: list[str]) -> int:
                 print(f"Admin {arg} already exists.")
                 return 1
             db.add(AdminUser(username=arg, password_hash=hash_password(password)))
+            audit(db, "cli", "admin_created", target=arg)
             db.commit()
             print(f"Created admin {arg}.")
         elif command == "create-agent-token":
             token = create_agent_token(db, arg)
+            audit(db, "cli", "agent_token_created", target=arg)
             db.commit()
             print(f"AGENT_API_TOKEN for {arg} (shown once, store it in that site's .env):\n{token}")
         elif command == "revoke-agent-tokens":
             result = db.execute(update(AgentToken).where(AgentToken.site_id == arg).values(revoked=True))
+            audit(db, "cli", "agent_tokens_revoked", target=arg, count=result.rowcount)
             db.commit()
             print(f"Revoked {result.rowcount} token(s) for {arg}.")
         else:

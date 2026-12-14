@@ -8,6 +8,9 @@ class Settings(BaseSettings):
     redis_url: str
     vault_addr: str = "https://vault.internal.retail.local:8200"
     vault_token: str = ""
+    vault_role_id: str = ""
+    vault_secret_id: str = ""
+    vault_approle_mount: str = "approle"
     vault_mount_point: str = "secret"
 
     # Auth: signs admin session cookies. Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"

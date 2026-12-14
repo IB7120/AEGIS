@@ -2,7 +2,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -12,8 +12,8 @@ from app.auth import (
     SESSION_COOKIE, issue_session, require_admin, require_agent, verify_password,
 )
 from app.database import (
-    AdminUser, AgentToken, AlertStatus, ApprovalStatus, Asset, AssetRole, CveIntel, Finding, FindingStatus,
-    FleetAlert, get_db,
+    AdminUser, AgentToken, AlertStatus, ApprovalStatus, Asset, AssetRole, AuditEvent, CveIntel, Finding,
+    FindingStatus, FleetAlert, audit, get_db,
 )
 from app.gatekeeper.classifier import (
     AUTH_ELIGIBLE_ROLES, ClassificationResult, classify_discovered_asset, is_laa_randomized_mac,
@@ -81,11 +81,45 @@ def _merge_classification(asset: Asset, result: ClassificationResult) -> None:
         _apply_classification(asset, result)
 
 
+LOGIN_MAX_FAILURES = 5
+LOGIN_LOCK_MINUTES = 15
+
+
+def _client_ip(request: Request) -> Optional[str]:
+    # For the audit trail only, never for access decisions: nginx sets X-Real-IP,
+    # but a caller hitting port 8443 directly could send any value
+    return request.headers.get("x-real-ip") or (request.client.host if request.client else None)
+
+
+def _recent_failures(db: Session, username: str) -> int:
+    """Failed logins for this username in the lock window, since its last success."""
+    since = datetime.now(timezone.utc) - timedelta(minutes=LOGIN_LOCK_MINUTES)
+    last_ok = db.scalar(select(func.max(AuditEvent.at)).where(
+        AuditEvent.actor == username, AuditEvent.action == "login_ok"))
+    if last_ok is not None:
+        if last_ok.tzinfo is None:
+            last_ok = last_ok.replace(tzinfo=timezone.utc)
+        since = max(since, last_ok)
+    return db.scalar(select(func.count(AuditEvent.id)).where(
+        AuditEvent.actor == username, AuditEvent.action == "login_failed", AuditEvent.at > since)) or 0
+
+
 @app.post("/api/v1/auth/login")
-def login(req: LoginRequest, response: Response, db: Session = Depends(get_db)):
-    user = db.scalars(select(AdminUser).where(AdminUser.username == req.username)).one_or_none()
+def login(req: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    ip = _client_ip(request)
+    username = req.username[:64]
+    # Lockout lives in Postgres so all 4 uvicorn workers share the same count
+    if _recent_failures(db, username) >= LOGIN_MAX_FAILURES:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                            f"Too many failed logins. Try again in {LOGIN_LOCK_MINUTES} minutes.")
+    user = db.scalars(select(AdminUser).where(AdminUser.username == username)).one_or_none()
     if user is None or not user.is_active or not verify_password(req.password, user.password_hash):
+        # Separate session: the request session rolls back when we raise
+        with Session(bind=db.get_bind()) as log_db:
+            audit(log_db, username, "login_failed", client_ip=ip)
+            log_db.commit()
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid username or password")
+    audit(db, user.username, "login_ok", client_ip=ip)
     response.set_cookie(
         SESSION_COOKIE,
         issue_session(user.username),
@@ -192,7 +226,8 @@ def list_assets(
 @app.post("/api/v1/gatekeeper/bulk-approve")
 def day1_bulk_approve(
     req: BulkApproveRequest,
-    _admin: AdminUser = Depends(require_admin),
+    request: Request,
+    admin: AdminUser = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     """Day-1 Bulk-Approve workflow for initial multi-site onboarding."""
@@ -209,6 +244,9 @@ def day1_bulk_approve(
             else f"PCI DSS 11.3.1.2 Exception: {req.assigned_role.value} excluded from credentialed scanning."
         )
         approved.append(asset.id)
+    if approved:
+        audit(db, admin.username, "assets_approved", target=",".join(map(str, sorted(approved))),
+              client_ip=_client_ip(request), role=req.assigned_role.value, count=len(approved))
     return {"approved_count": len(approved), "approved_ids": sorted(approved)}
 
 
@@ -262,12 +300,15 @@ def list_alerts(
 def set_alert_status(
     alert_id: int,
     body: AlertStatusIn,
-    _admin: AdminUser = Depends(require_admin),
+    request: Request,
+    admin: AdminUser = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     alert = db.get(FleetAlert, alert_id)
     if alert is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Alert not found")
+    audit(db, admin.username, "alert_status", target=f"{alert.id}:{alert.cve_id}",
+          client_ip=_client_ip(request), old=alert.status.value, new=body.status.value)
     alert.status = body.status
     return {"id": alert.id, "status": alert.status}
 
@@ -313,12 +354,22 @@ def health():
     return {"ok": True}
 
 
+@app.get("/api/v1/audit")
+def audit_log(limit: int = 200, _admin: AdminUser = Depends(require_admin), db: Session = Depends(get_db)):
+    rows = db.scalars(select(AuditEvent).order_by(AuditEvent.id.desc()).limit(min(max(limit, 1), 1000))).all()
+    return [{"at": r.at.isoformat() if r.at else None, "actor": r.actor, "action": r.action,
+             "target": r.target, "client_ip": r.client_ip, "detail": r.detail or {}} for r in rows]
+
+
 @app.get("/api/v1/compliance/pci-exception-log")
 def export_pci_exception_log(
-    _admin: AdminUser = Depends(require_admin),
+    request: Request,
+    admin: AdminUser = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    csv_data = generate_pci_exception_log_csv(list(db.scalars(select(Asset)).all()))
+    assets = list(db.scalars(select(Asset)).all())
+    csv_data = generate_pci_exception_log_csv(assets)
+    audit(db, admin.username, "pci_export", client_ip=_client_ip(request), rows=len(assets))
     return Response(
         content=csv_data,
         media_type="text/csv",

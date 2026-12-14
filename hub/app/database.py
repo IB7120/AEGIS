@@ -1,7 +1,7 @@
 import enum
 from datetime import datetime, timezone
 from functools import lru_cache
-from typing import Iterator
+from typing import Iterator, Optional
 
 from sqlalchemy import (
     Boolean, Column, DateTime, Enum, Float, Integer, JSON, String, Text, UniqueConstraint, create_engine
@@ -198,6 +198,25 @@ def get_engine() -> Engine:
 @lru_cache(maxsize=1)
 def get_sessionmaker() -> sessionmaker:
     return sessionmaker(bind=get_engine(), expire_on_commit=False)
+
+
+class AuditEvent(Base):
+    """Who did what, and when. Written for logins, approvals, alert status changes,
+    agent token changes and compliance exports. Rows are never updated."""
+    __tablename__ = "audit_events"
+
+    id = Column(Integer, primary_key=True)
+    at = Column(DateTime(timezone=True), default=_utcnow, index=True, nullable=False)
+    actor = Column(String(64), index=True, nullable=False)       # admin username, "cli", or the attempted username
+    action = Column(String(48), index=True, nullable=False)      # e.g. login_failed, assets_approved
+    target = Column(String(255), nullable=True)
+    client_ip = Column(String(45), nullable=True)
+    detail = Column(JSON, default=dict)
+
+
+def audit(db: Session, actor: str, action: str, target: Optional[str] = None,
+          client_ip: Optional[str] = None, **detail) -> None:
+    db.add(AuditEvent(actor=actor, action=action, target=target, client_ip=client_ip, detail=detail))
 
 
 def get_db() -> Iterator[Session]:
