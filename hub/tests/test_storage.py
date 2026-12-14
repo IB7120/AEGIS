@@ -1,35 +1,16 @@
 """Fix 2: assets persist in the database and agent reports upsert instead of duplicating."""
 import pytest
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy import select
 
-from app.database import ApprovalStatus, Asset, AssetRole, Base, get_db
-from app.main import app
+from app.auth import create_agent_token
+from app.database import ApprovalStatus, Asset, AssetRole
 
 
 @pytest.fixture()
-def client():
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    TestingSession = sessionmaker(bind=engine, expire_on_commit=False)
-
-    def override_db():
-        db = TestingSession()
-        try:
-            yield db
-            db.commit()
-        finally:
-            db.close()
-
-    app.dependency_overrides[get_db] = override_db
-    with TestClient(app) as c:
-        c.session_factory = TestingSession
-        yield c
-    app.dependency_overrides.clear()
+def client(admin, agent_token):
+    """Logged-in admin client that also carries STORE-001's agent token."""
+    admin.headers["Authorization"] = f"Bearer {agent_token}"
+    return admin
 
 
 def _report(client, **overrides):
@@ -55,6 +36,10 @@ def test_repeat_reports_upsert_one_asset(client):
 
 def test_same_mac_at_two_sites_is_two_assets(client):
     a = _report(client, site_id="STORE-001")
+    with client.session_factory() as db:
+        token_042 = create_agent_token(db, "STORE-042")
+        db.commit()
+    client.headers["Authorization"] = f"Bearer {token_042}"
     b = _report(client, site_id="STORE-042")
     assert a["asset_id"] != b["asset_id"]
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import ReactFlow, { Background, Controls, Node, Edge } from "reactflow";
 import "reactflow/dist/style.css";
 import type { FleetAlertItem, PendingAsset } from "./types";
@@ -11,20 +11,100 @@ const initialNodes: Node[] = [
 ];
 
 const initialEdges: Edge[] = [
-  { id: "e-ho-s1", source: "ho", target: "s1", animated: true, label: "mTLS/VPN" },
-  { id: "e-ho-s2", source: "ho", target: "s2", animated: true, label: "mTLS/VPN" },
-  { id: "e-ho-s3", source: "ho", target: "s3", animated: true, label: "mTLS/VPN" },
+  { id: "e-ho-s1", source: "ho", target: "s1", animated: true, label: "TLS/VPN" },
+  { id: "e-ho-s2", source: "ho", target: "s2", animated: true, label: "TLS/VPN" },
+  { id: "e-ho-s3", source: "ho", target: "s3", animated: true, label: "TLS/VPN" },
 ];
 
+interface ApiAsset {
+  id: number;
+  site_id: string;
+  ip_address: string;
+  mac_address: string;
+  hostname: string | null;
+  vlan_id: number | null;
+  status: PendingAsset["status"];
+}
+
+function LoginForm({ onLogin }: { onLogin: (username: string) => void }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    const resp = await fetch("/api/v1/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    if (resp.ok) onLogin(username);
+    else setError("Invalid username or password.");
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center">
+      <form onSubmit={submit} className="bg-slate-900 border border-slate-800 rounded-xl p-6 w-80 space-y-3">
+        <h1 className="text-lg font-semibold">Digital Cybersecurity Consultant</h1>
+        <input className="w-full bg-slate-800 rounded px-3 py-2 text-sm" placeholder="Username" autoComplete="username"
+          value={username} onChange={(e) => setUsername(e.target.value)} />
+        <input className="w-full bg-slate-800 rounded px-3 py-2 text-sm" placeholder="Password" type="password"
+          autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        {error && <p className="text-sm text-red-400">{error}</p>}
+        <button className="w-full bg-indigo-600 hover:bg-indigo-500 rounded py-2 text-sm font-semibold">Sign in</button>
+      </form>
+    </div>
+  );
+}
+
 export default function App() {
+  const [user, setUser] = useState<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    fetch("/api/v1/auth/me")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => setUser(body?.username ?? null))
+      .catch(() => setUser(null));
+  }, []);
+
+  if (user === undefined) return <div className="min-h-screen bg-slate-950" />;
+  if (user === null) return <LoginForm onLogin={setUser} />;
+  return <Dashboard onLogout={() => setUser(null)} />;
+}
+
+function Dashboard({ onLogout }: { onLogout: () => void }) {
   const [activeTab, setActiveTab] = useState<"topology" | "triage" | "alerts">("alerts");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [bulkRole, setBulkRole] = useState<string>("Store Router");
 
-  const [pendingAssets, setPendingAssets] = useState<PendingAsset[]>([
-    { id: 101, siteId: "STORE-001", ip: "10.10.1.1", mac: "00:1A:2B:3C:4D:5E", hostname: "rtr-store001", vlan: 10, status: "PENDING_APPROVAL" },
-    { id: 102, siteId: "STORE-042", ip: "10.10.42.10", mac: "00:1A:2B:3C:4D:99", hostname: "pos-boh-042", vlan: 20, status: "PENDING_APPROVAL" },
-  ]);
+  const [pendingAssets, setPendingAssets] = useState<PendingAsset[]>([]);
+
+  const loadPending = useCallback(async () => {
+    const resp = await fetch("/api/v1/assets?status=PENDING_APPROVAL");
+    if (resp.status === 401) return onLogout();
+    const rows: ApiAsset[] = await resp.json();
+    setPendingAssets(
+      rows.map((a) => ({
+        id: a.id,
+        siteId: a.site_id,
+        ip: a.ip_address,
+        mac: a.mac_address,
+        hostname: a.hostname ?? "",
+        vlan: a.vlan_id ?? 0,
+        status: a.status,
+      })),
+    );
+  }, [onLogout]);
+
+  useEffect(() => {
+    loadPending();
+  }, [loadPending]);
+
+  const handleLogout = async () => {
+    await fetch("/api/v1/auth/logout", { method: "POST" });
+    onLogout();
+  };
 
   const [alerts] = useState<FleetAlertItem[]>([
     {
@@ -57,8 +137,8 @@ export default function App() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ asset_ids: selectedIds, assigned_role: bulkRole }),
     });
-    setPendingAssets((prev) => prev.filter((a) => !selectedIds.includes(a.id)));
     setSelectedIds([]);
+    await loadPending();
   };
 
   const handleExportPCI = () => {
@@ -73,6 +153,9 @@ export default function App() {
           <p className="text-sm text-slate-400">Multi-Site Retail Security Hub • Sydney Residency (australia-southeast1)</p>
         </div>
         <div className="flex gap-3">
+          <button onClick={handleLogout} className="bg-slate-800 hover:bg-slate-700 px-4 py-2 rounded-lg text-sm">
+            Sign out
+          </button>
           <button onClick={handleExportPCI} className="bg-emerald-600 hover:bg-emerald-500 px-4 py-2 rounded-lg text-sm font-semibold">
             Export PCI DSS 11.3.1.2 Exception Log (CSV)
           </button>

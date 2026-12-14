@@ -1,13 +1,16 @@
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import Depends, FastAPI, Response
+from fastapi import Depends, FastAPI, HTTPException, Response, status
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.database import ApprovalStatus, Asset, AssetRole, get_db
+from app.auth import (
+    SESSION_COOKIE, issue_session, require_admin, require_agent, verify_password,
+)
+from app.database import AdminUser, AgentToken, ApprovalStatus, Asset, AssetRole, get_db
 from app.gatekeeper.classifier import AUTH_ELIGIBLE_ROLES, ClassificationResult, classify_discovered_asset
 from app.scanner.auth_readonly import generate_pci_exception_log_csv
 
@@ -29,6 +32,11 @@ class PassiveObservationIn(BaseModel):
 class BulkApproveRequest(BaseModel):
     asset_ids: List[int]
     assigned_role: AssetRole
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
 
 
 class AssetOut(BaseModel):
@@ -66,8 +74,42 @@ def _merge_classification(asset: Asset, result: ClassificationResult) -> None:
         _apply_classification(asset, result)
 
 
+@app.post("/api/v1/auth/login")
+def login(req: LoginRequest, response: Response, db: Session = Depends(get_db)):
+    user = db.scalars(select(AdminUser).where(AdminUser.username == req.username)).one_or_none()
+    if user is None or not user.is_active or not verify_password(req.password, user.password_hash):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid username or password")
+    response.set_cookie(
+        SESSION_COOKIE,
+        issue_session(user.username),
+        max_age=settings.session_ttl_minutes * 60,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="strict",
+    )
+    return {"username": user.username}
+
+
+@app.post("/api/v1/auth/logout")
+def logout(response: Response):
+    response.delete_cookie(SESSION_COOKIE)
+    return {"ok": True}
+
+
+@app.get("/api/v1/auth/me")
+def me(admin: AdminUser = Depends(require_admin)):
+    return {"username": admin.username}
+
+
 @app.post("/api/v1/ingest/passive")
-def ingest_passive(obs: PassiveObservationIn, db: Session = Depends(get_db)):
+def ingest_passive(
+    obs: PassiveObservationIn,
+    agent: AgentToken = Depends(require_agent),
+    db: Session = Depends(get_db),
+):
+    # A store's token only vouches for that store's observations
+    if obs.site_id != agent.site_id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Token is not valid for this site_id")
     mac = obs.mac_address.strip().upper().replace("-", ":")
     asset = db.scalars(
         select(Asset).where(Asset.site_id == obs.site_id, Asset.mac_address == mac)
@@ -105,7 +147,11 @@ def ingest_passive(obs: PassiveObservationIn, db: Session = Depends(get_db)):
 
 
 @app.get("/api/v1/assets", response_model=List[AssetOut])
-def list_assets(status: Optional[ApprovalStatus] = None, db: Session = Depends(get_db)):
+def list_assets(
+    status: Optional[ApprovalStatus] = None,
+    _admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     query = select(Asset).order_by(Asset.site_id, Asset.ip_address)
     if status is not None:
         query = query.where(Asset.status == status)
@@ -113,7 +159,11 @@ def list_assets(status: Optional[ApprovalStatus] = None, db: Session = Depends(g
 
 
 @app.post("/api/v1/gatekeeper/bulk-approve")
-def day1_bulk_approve(req: BulkApproveRequest, db: Session = Depends(get_db)):
+def day1_bulk_approve(
+    req: BulkApproveRequest,
+    _admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     """Day-1 Bulk-Approve workflow for initial multi-site onboarding."""
     approved = []
     assets = db.scalars(select(Asset).where(Asset.id.in_(req.asset_ids))).all()
@@ -132,7 +182,10 @@ def day1_bulk_approve(req: BulkApproveRequest, db: Session = Depends(get_db)):
 
 
 @app.get("/api/v1/compliance/pci-exception-log")
-def export_pci_exception_log(db: Session = Depends(get_db)):
+def export_pci_exception_log(
+    _admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     csv_data = generate_pci_exception_log_csv(list(db.scalars(select(Asset)).all()))
     return Response(
         content=csv_data,
