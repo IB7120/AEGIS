@@ -1,0 +1,18 @@
+version: "3.9"
+
+services:
+  site-agent:
+    build: ./site-agent
+    restart: unless-stopped
+    network_mode: host # Required for passive Layer 2 ARP/DHCP/mDNS capture
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
+    read_only: true
+    env_file: .env
+    environment:
+      SITE_ID: ${SITE_ID:-STORE-001}
+      HUB_API_URL: ${HUB_API_URL:-https://hub.internal.retail.local:8443}
+      CAPTURE_INTERFACE: ${CAPTURE_INTERFACE:-eth0}
