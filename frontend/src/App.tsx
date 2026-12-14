@@ -1,29 +1,7 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import ReactFlow, { Background, Controls, Node, Edge } from "reactflow";
 import "reactflow/dist/style.css";
-
-interface PendingAsset {
-  id: number;
-  siteId: string;
-  ip: string;
-  mac: string;
-  hostname: string;
-  vlan: number;
-  status: "PENDING_APPROVAL" | "APPROVED" | "PASSIVE_ONLY" | "BYOD_PASSIVE_ONLY";
-}
-
-interface FleetAlertItem {
-  id: number;
-  cveId: string;
-  title: string;
-  severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
-  compositeScore: number;
-  inCisaKev: boolean;
-  affectedSites: number;
-  status: "NEW" | "ACKNOWLEDGED" | "SNOOZED" | "RESOLVED";
-  requiresUnverifiedWarning?: boolean;
-  uiWarningBanner?: string;
-}
+import type { FleetAlertItem, PendingAsset } from "./types";
 
 const initialNodes: Node[] = [
   { id: "ho", position: { x: 250, y: 20 }, data: { label: "Head Office Hub (Sydney)" }, style: { background: "#1e293b", color: "#fff", borderRadius: 8 } },
