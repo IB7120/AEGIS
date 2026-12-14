@@ -30,7 +30,13 @@ services:
         condition: service_healthy
       redis:
         condition: service_started
-    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4"
+    volumes:
+      - ./certs:/certs:ro
+    # TLS only: the hub never listens on plain HTTP. Create certs with scripts/gen-dev-certs.sh
+    command: >-
+      sh -c "alembic upgrade head &&
+      uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4
+      --ssl-keyfile /certs/hub.key --ssl-certfile /certs/hub.crt"
 
   celery-worker:
     build: ./hub
@@ -52,8 +58,10 @@ services:
   frontend:
     build: ./frontend
     restart: unless-stopped
+    volumes:
+      - ./certs:/certs:ro
     ports:
-      - "3000:80"
+      - "3000:443"
     depends_on:
       - hub-api
 

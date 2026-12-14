@@ -14,3 +14,6 @@ services:
       SITE_ID: ${SITE_ID:-STORE-001}
       HUB_API_URL: ${HUB_API_URL:-https://hub.internal.retail.local:8443}
       CAPTURE_INTERFACE: ${CAPTURE_INTERFACE:-eth0}
+      HUB_CA_BUNDLE: /certs/ca.crt
+    volumes:
+      - ./certs/ca.crt:/certs/ca.crt:ro

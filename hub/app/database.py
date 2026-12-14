@@ -89,6 +89,29 @@ class FleetAlert(Base):
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
 
+class AgentToken(Base):
+    """One bearer token per store agent. Only the SHA-256 hash is stored."""
+    __tablename__ = "agent_tokens"
+
+    id = Column(Integer, primary_key=True)
+    site_id = Column(String(64), index=True, nullable=False)
+    token_sha256 = Column(String(64), unique=True, nullable=False)
+    revoked = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    last_used_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class AdminUser(Base):
+    """Dashboard login. Passwords are stored as scrypt hashes, never plaintext."""
+    __tablename__ = "admin_users"
+
+    id = Column(Integer, primary_key=True)
+    username = Column(String(64), unique=True, nullable=False)
+    password_hash = Column(String(255), nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_utcnow)
+
+
 @lru_cache(maxsize=1)
 def get_engine() -> Engine:
     """Built on first use so importing the models never needs DATABASE_URL."""

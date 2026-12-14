@@ -1,4 +1,5 @@
-from pydantic_settings import BaseSettings
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import List
 
 
@@ -8,6 +9,12 @@ class Settings(BaseSettings):
     vault_addr: str = "https://vault.internal.retail.local:8200"
     vault_token: str = ""
     vault_mount_point: str = "secret"
+
+    # Auth: signs admin session cookies. Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"
+    secret_key: str = Field(..., min_length=32)
+    session_ttl_minutes: int = 480
+    # Keep True in production; the cookie then only travels over HTTPS
+    cookie_secure: bool = True
 
     # Sydney-region Cloud LLM (Zero Data Retention)
     llm_provider: str = "vertex_ai"  # or "bedrock"
@@ -33,8 +40,7 @@ class Settings(BaseSettings):
     smtp_from: str = "sec-consultant@retail.local"
     smtp_recipients: List[str] = []
 
-    class Config:
-        env_file = ".env"
+    model_config = SettingsConfigDict(env_file=".env")
 
 
 settings = Settings()
