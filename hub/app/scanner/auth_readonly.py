@@ -2,16 +2,25 @@ import csv
 import io
 import paramiko
 import winrm
-from typing import Dict, List
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional
 from app.database import Asset, AssetRole
 from app.gatekeeper.classifier import AUTH_ELIGIBLE_ROLES
 from app.scanner.vault_client import ZoneVaultClient
 
 # Strict allowlist of non-destructive, read-only commands
 ALLOWED_SSH_COMMANDS = {
-    "dpkg": "dpkg-query -W -f='${Package}=${Version}\n'",
-    "rpm": "rpm -qa --qf '%{NAME}=%{VERSION}-%{RELEASE}\n'",
+    # binary package, binary version, source package, source version (advisories name source packages)
+    "dpkg": "dpkg-query -W -f='${binary:Package}=${Version}=${source:Package}=${source:Version}\n'",
+    "rpm": "rpm -qa --qf '%{NAME}=%{EPOCHNUM}:%{VERSION}-%{RELEASE}\n'",
     "os_release": "cat /etc/os-release",
+}
+
+# Vault path zone for each credentialed role
+ROLE_TO_ZONE = {
+    AssetRole.HEAD_OFFICE_SERVER: "head-office-servers",
+    AssetRole.STORE_ROUTER: "store-routers",
+    AssetRole.POS_BOH: "pos-boh",
 }
 
 ALLOWED_WINRM_PS = (
@@ -23,39 +32,111 @@ class ReadOnlyScopeError(PermissionError):
     """Raised if authenticated scanning is attempted on an out-of-scope asset."""
 
 
-def fetch_ssh_packages_readonly(asset: Asset, vault: ZoneVaultClient, zone: str) -> Dict[str, str]:
-    if asset.role not in AUTH_ELIGIBLE_ROLES:
-        raise ReadOnlyScopeError(f"Asset role {asset.role} is not eligible for credentialed scanning.")
+@dataclass
+class LinuxInventory:
+    os_release: Optional[str]                 # "ubuntu-22.04", "debian-12", "rhel-9", ...
+    scheme: Optional[str]                     # "deb" or "rpm"
+    packages: Dict[str, str] = field(default_factory=dict)         # binary name -> version
+    source_packages: Dict[str, str] = field(default_factory=dict)  # deb source -> source version
 
-    creds = vault.get_readonly_credential(zone=zone, protocol="ssh")
+
+def parse_os_release(text: str) -> Optional[str]:
+    values = {}
+    for line in text.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            values[k.strip()] = v.strip().strip('"').strip("'")
+    distro = values.get("ID", "").lower()
+    version = values.get("VERSION_ID", "")
+    if not distro or not version:
+        return None
+    if distro in {"rhel", "rocky", "almalinux", "centos"}:
+        version = version.split(".")[0]
+    return f"{distro}-{version}"
+
+
+def parse_dpkg_output(output: str) -> tuple[Dict[str, str], Dict[str, str]]:
+    binaries: Dict[str, str] = {}
+    sources: Dict[str, str] = {}
+    for line in output.splitlines():
+        parts = line.strip().split("=")
+        if len(parts) != 4 or not parts[0] or not parts[1]:
+            continue
+        name, ver, src, src_ver = parts
+        binaries[name.split(":")[0]] = ver
+        sources[(src or name).split(" ")[0]] = src_ver or ver
+    return binaries, sources
+
+
+def parse_rpm_output(output: str) -> Dict[str, str]:
+    packages: Dict[str, str] = {}
+    for line in output.splitlines():
+        if "=" in line:
+            name, ver = line.strip().split("=", 1)
+            if name and ver:
+                packages[name] = ver
+    return packages
+
+
+def load_private_key(text: str) -> paramiko.PKey:
+    """Accepts Ed25519, ECDSA or RSA keys (the original code only took RSA)."""
+    errors = []
+    for cls in (paramiko.Ed25519Key, paramiko.ECDSAKey, paramiko.RSAKey):
+        try:
+            return cls.from_private_key(io.StringIO(text))
+        except (paramiko.SSHException, ValueError) as exc:
+            errors.append(f"{cls.__name__}: {exc}")
+    raise ValueError("Unsupported or invalid SSH private key: " + "; ".join(errors))
+
+
+def _ssh_client(asset: Asset, creds: dict) -> paramiko.SSHClient:
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.RejectPolicy())
     client.load_system_host_keys()
+    known_hosts = creds.get("known_hosts")
+    if known_hosts:
+        # Host keys are provisioned in Vault alongside the credential, never trusted on first use
+        for line in known_hosts.splitlines():
+            entry = paramiko.hostkeys.HostKeyEntry.from_line(line)
+            if entry:
+                for name in entry.hostnames:
+                    client.get_host_keys().add(name, entry.key.get_name(), entry.key)
+    pkey = load_private_key(creds["private_key"])
+    client.connect(
+        hostname=asset.ip_address,
+        username=creds["username"],
+        pkey=pkey,
+        timeout=8,
+        allow_agent=False,
+        look_for_keys=False,
+    )
+    return client
 
-    packages: Dict[str, str] = {}
+
+def _run(client: paramiko.SSHClient, key: str) -> str:
+    # Non-interactive exec_command of an allowlisted command only; no invoke_shell()
+    _, stdout, _ = client.exec_command(ALLOWED_SSH_COMMANDS[key], timeout=30)
+    return stdout.read().decode("utf-8", errors="ignore")
+
+
+def collect_linux_inventory(asset: Asset, vault: ZoneVaultClient) -> LinuxInventory:
+    """Read-only: runs exactly three allowlisted commands and nothing else."""
+    if asset.role not in AUTH_ELIGIBLE_ROLES:
+        raise ReadOnlyScopeError(f"Asset role {asset.role} is not eligible for credentialed scanning.")
+    creds = vault.get_readonly_credential(zone=ROLE_TO_ZONE[asset.role], protocol="ssh")
+    client = _ssh_client(asset, creds)
     try:
-        client.connect(
-            hostname=asset.ip_address,
-            username=creds["username"],
-            pkey=paramiko.RSAKey.from_private_key(io.StringIO(creds["private_key"])),
-            timeout=8,
-            allow_agent=False,
-            look_for_keys=False,
-        )
-        # Non-interactive exec_command only; no invoke_shell()
-        _, stdout, _ = client.exec_command(ALLOWED_SSH_COMMANDS["dpkg"], timeout=10)
-        output = stdout.read().decode("utf-8", errors="ignore")
-        if not output.strip():
-            _, stdout, _ = client.exec_command(ALLOWED_SSH_COMMANDS["rpm"], timeout=10)
-            output = stdout.read().decode("utf-8", errors="ignore")
-
-        for line in output.splitlines():
-            if "=" in line:
-                pkg, ver = line.split("=", 1)
-                packages[pkg.strip()] = ver.strip()
+        os_release = parse_os_release(_run(client, "os_release"))
+        dpkg_out = _run(client, "dpkg")
+        if dpkg_out.strip():
+            binaries, sources = parse_dpkg_output(dpkg_out)
+            return LinuxInventory(os_release, "deb", binaries, sources)
+        rpm_out = _run(client, "rpm")
+        if rpm_out.strip():
+            return LinuxInventory(os_release, "rpm", parse_rpm_output(rpm_out), {})
+        return LinuxInventory(os_release, None)
     finally:
         client.close()
-    return packages
 
 
 def fetch_windows_hotfixes_readonly(asset: Asset, vault: ZoneVaultClient, zone: str) -> str:

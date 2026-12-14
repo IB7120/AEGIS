@@ -23,6 +23,13 @@ class Settings(BaseSettings):
     llm_model: str = "gemini-2.5-pro"
     llm_api_key: str = ""
 
+    # Unfixed distro vulnerabilities only raise alerts at or above this distro priority
+    # (negligible, low, medium, high, critical). KEV-listed CVEs always alert.
+    alert_unfixed_min_priority: str = "high"
+
+    # A new wired device at a site older than this many days raises a rogue-device alert
+    rogue_device_after_days: int = 7
+
     # Hardcoded Legacy & Network Exclusions
     excluded_ips: List[str] = []       # e.g., ["10.10.50.0/24", "10.0.1.99"]
     sensitive_vlans: List[int] = []    # e.g., [99, 150, 200]
@@ -37,6 +44,8 @@ class Settings(BaseSettings):
     pagerduty_routing_key: str = ""
     smtp_host: str = ""
     smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
     smtp_from: str = "sec-consultant@retail.local"
     smtp_recipients: List[str] = []
 

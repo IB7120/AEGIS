@@ -65,6 +65,13 @@ class Asset(Base):
     auth_scan_eligible = Column(Boolean, default=False)
     auth_exception_reason = Column(Text, nullable=True)
     mdns_services = Column(JSON, default=list)
+    # Filled by the scan pipeline
+    os_release = Column(String(64), nullable=True)        # e.g. "ubuntu-22.04", "debian-12", "rhel-9"
+    package_scheme = Column(String(8), nullable=True)     # "deb" or "rpm"
+    source_packages = Column(JSON, default=dict)          # deb source package -> source version
+    open_ports = Column(JSON, default=list)
+    last_scan_at = Column(DateTime(timezone=True), nullable=True)
+    last_scan_error = Column(Text, nullable=True)
     first_seen = Column(DateTime(timezone=True), default=_utcnow)
     last_seen = Column(DateTime(timezone=True), default=_utcnow)
 
@@ -84,9 +91,77 @@ class FleetAlert(Base):
     in_cisa_kev = Column(Boolean, default=False)
     epss_score = Column(Float, default=0.0)
     status = Column(Enum(AlertStatus), default=AlertStatus.NEW, nullable=False)
+    patch_available = Column(Boolean, default=True)
     remediation_payload = Column(JSON, nullable=True)
+    last_notified_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class Advisory(Base):
+    """One affected package (or CPE product) from one advisory, with its fix version.
+
+    source: "osv" for distro advisories (Ubuntu USN, Debian DSA/DLA, Red Hat RHSA),
+    "nvd" for upstream CPE ranges. Matching is done locally and deterministically.
+    """
+    __tablename__ = "advisories"
+    __table_args__ = (
+        UniqueConstraint("advisory_id", "ecosystem", "package", "range_index", name="uq_advisory_pkg"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    source = Column(String(8), index=True, nullable=False)
+    advisory_id = Column(String(64), index=True, nullable=False)
+    cve_ids = Column(JSON, default=list)
+    ecosystem = Column(String(96), index=True, nullable=False)   # "Ubuntu:22.04:LTS", "Debian:12", "cpe"
+    package = Column(String(255), index=True, nullable=False)    # source package, rpm name, or "vendor:product"
+    range_index = Column(Integer, default=0, nullable=False)
+    scheme = Column(String(8), nullable=False)                    # deb, rpm, generic
+    introduced = Column(String(128), nullable=True)
+    introduced_inclusive = Column(Boolean, default=True)
+    fixed = Column(String(128), nullable=True)                    # exclusive upper bound; None = no fix yet
+    last_affected = Column(String(128), nullable=True)           # inclusive upper bound (NVD versionEndIncluding)
+    versions = Column(JSON, default=list)                         # explicit affected versions, if listed
+    summary = Column(Text, default="")
+    cvss_score = Column(Float, nullable=True)
+    distro_priority = Column(String(16), nullable=True)           # Ubuntu: negligible/low/medium/high/critical
+    updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class CveIntel(Base):
+    """Per-CVE exploitation data: CISA KEV membership and FIRST EPSS probability."""
+    __tablename__ = "cve_intel"
+
+    cve_id = Column(String(32), primary_key=True)
+    in_kev = Column(Boolean, default=False, nullable=False)
+    kev_date_added = Column(String(16), nullable=True)
+    epss = Column(Float, default=0.0, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class FindingStatus(str, enum.Enum):
+    OPEN = "OPEN"
+    RESOLVED = "RESOLVED"
+
+
+class Finding(Base):
+    """A verified vulnerability on one asset. Resolved automatically when a rescan no longer matches."""
+    __tablename__ = "findings"
+    __table_args__ = (UniqueConstraint("asset_id", "cve_id", "package_or_cpe", name="uq_finding"),)
+
+    id = Column(Integer, primary_key=True)
+    asset_id = Column(Integer, index=True, nullable=False)
+    cve_id = Column(String(32), index=True, nullable=False)
+    advisory_id = Column(String(64), nullable=True)
+    package_or_cpe = Column(String(255), nullable=False)
+    installed_version = Column(String(128), nullable=False)
+    fixed_version = Column(String(128), nullable=True)
+    patch_available = Column(Boolean, default=True)
+    distro_priority = Column(String(16), nullable=True)
+    status = Column(Enum(FindingStatus), default=FindingStatus.OPEN, nullable=False)
+    first_seen = Column(DateTime(timezone=True), default=_utcnow)
+    last_seen = Column(DateTime(timezone=True), default=_utcnow)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class AgentToken(Base):
