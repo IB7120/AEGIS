@@ -7,7 +7,7 @@ rebuild fleet alerts and send notifications. Each step can also be queued by han
 import logging
 
 import httpx
-from celery import Celery, chain
+from celery import Celery, chain, chord, group
 from celery.schedules import crontab
 
 from app.config import settings
@@ -79,27 +79,66 @@ class _VaultUnavailable:
         raise RuntimeError(f"Vault unavailable: {self.reason}")
 
 
-@celery.task
-def scan_fleet() -> dict:
-    from app import pipeline
+def _vault():
+    """One Vault login per site task, not per host. If Vault is down or unset, nmap
+    still runs & each credentialed host records why its inventory was skipped."""
     from app.scanner.vault_client import ZoneVaultClient
 
-    # One Vault login per cycle, not per host. If Vault is down or unset, nmap still
-    # runs and each credentialed host records why its inventory was skipped.
     try:
-        vault = ZoneVaultClient()
+        return ZoneVaultClient()
     except Exception as exc:  # noqa: BLE001
         log.warning("Vault unavailable, credentialed scans skipped: %s", exc)
-        vault = _VaultUnavailable(str(exc))
+        return _VaultUnavailable(str(exc))
+
+
+def _scan_one_site(site_id: str, vault) -> dict:
+    from app import pipeline
 
     scanned, errors = 0, 0
     with _session() as db:
-        for asset in pipeline.scannable_assets(db):
+        for asset in pipeline.scannable_assets(db, site_id):
             if pipeline.scan_asset(db, asset, vault=vault):
                 errors += 1
             scanned += 1
             db.commit()
-    return {"scanned": scanned, "with_errors": errors}
+    return {"site_id": site_id, "scanned": scanned, "with_errors": errors}
+
+
+@celery.task
+def scan_site(site_id: str) -> dict:
+    """Scan one store's approved assets, one host at a time.
+
+    Hosts inside a store stay sequential on purpose: they share the store's WAN link,
+    & nmap runs at -T2. Stores run side by side, up to the worker's --concurrency.
+    Never raises: a chord skips its callback if any header task fails, & one broken
+    store must not stop the nightly evaluate for the other 124.
+    """
+    try:
+        return _scan_one_site(site_id, _vault())
+    except Exception as exc:  # noqa: BLE001
+        log.exception("Scan of %s failed", site_id)
+        return {"site_id": site_id, "scanned": 0, "with_errors": 0, "failed": str(exc)[:500]}
+
+
+@celery.task
+def summarise_scans(results: list[dict]) -> dict:
+    failed = sorted(r["site_id"] for r in results if r.get("failed"))
+    summary = {"sites": len(results), "scanned": sum(r["scanned"] for r in results),
+               "with_errors": sum(r["with_errors"] for r in results), "failed_sites": failed}
+    log.info("Fleet scan finished: %s", summary)
+    return summary
+
+
+@celery.task
+def scan_fleet() -> dict:
+    """Every site in this one process, one after another. For a manual run; the
+    nightly cycle fans out with scan_site instead."""
+    from app import pipeline
+
+    vault = _vault()
+    with _session() as db:
+        sites = pipeline.scannable_sites(db)
+    return summarise_scans([_scan_one_site(s, vault) for s in sites])
 
 
 @celery.task
@@ -179,4 +218,20 @@ def notify_rogue(site_id: str, ip: str, mac: str) -> int:
 @celery.task
 def run_full_cycle():
     """Intel -> scan -> match/alert, each step only after the previous one finishes."""
-    return chain(refresh_intel.si(), scan_fleet.si(), evaluate_and_alert.si()).apply_async().id
+    return build_cycle(_scannable_sites()).apply_async().id
+
+
+def _scannable_sites() -> list[str]:
+    from app import pipeline
+
+    with _session() as db:
+        return pipeline.scannable_sites(db)
+
+
+def build_cycle(sites: list[str]):
+    """refresh_intel, then one scan_site per store in parallel, then evaluate once
+    every store has finished (a chord waits for all of them)."""
+    if not sites:
+        return chain(refresh_intel.si(), evaluate_and_alert.si())
+    scans = chord(group(scan_site.si(s) for s in sites), summarise_scans.s())
+    return chain(refresh_intel.si(), scans, evaluate_and_alert.si())

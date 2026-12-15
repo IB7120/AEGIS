@@ -491,8 +491,16 @@ def evaluate_fleet(db: Session, checkpoint: Optional[Callable[[], None]] = None)
     return total
 
 
-def scannable_assets(db: Session) -> list[Asset]:
-    return list(db.scalars(select(Asset).where(Asset.status == ApprovalStatus.APPROVED)).all())
+def scannable_assets(db: Session, site_id: Optional[str] = None) -> list[Asset]:
+    q = select(Asset).where(Asset.status == ApprovalStatus.APPROVED)
+    if site_id is not None:
+        q = q.where(Asset.site_id == site_id)
+    return list(db.scalars(q.order_by(Asset.id)).all())
+
+
+def scannable_sites(db: Session) -> list[str]:
+    return list(db.scalars(select(Asset.site_id).where(Asset.status == ApprovalStatus.APPROVED)
+                           .distinct().order_by(Asset.site_id)).all())
 
 
 # --- AI remediation (optional) -----------------------------------------------
