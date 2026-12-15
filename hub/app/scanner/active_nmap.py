@@ -18,7 +18,9 @@ def build_safe_nmap_arguments(requested_ports: str = "1-1024,3389,5432,5986,8080
     """
     excluded = ",".join(str(p) for p in sorted(FORBIDDEN_PRINT_PORTS))
     return (
-        f"-sT -sV --version-intensity 2 -T2 --max-rate 20 "
+        # --host-timeout: one unresponsive host gives up after 15 minutes instead of
+        # holding up the rest of its store
+        f"-sT -sV --version-intensity 2 -T2 --max-rate 20 --host-timeout 15m "
         f"-p {requested_ports} --exclude-ports {excluded}"
     )
 

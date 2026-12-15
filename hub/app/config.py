@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     winrm_ca_bundle: str = ""
     # Months of Microsoft security updates to load for Windows matching (about 20 MB each)
     msrc_months: int = 12
+    # A store's nightly scan stops cleanly after this long, keeping the hosts it finished
+    scan_site_minutes: int = 120
     vault_mount_point: str = "secret"
 
     # Auth: signs admin session cookies. Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"
