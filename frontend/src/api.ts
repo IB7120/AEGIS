@@ -57,6 +57,30 @@ export interface Asset {
   status: ApprovalStatus;
   vendor: string | null;
   device_class: string | null;
+  os_release: string | null;
+  auth_scan_eligible: boolean;
+  first_seen: string | null;
+  last_seen: string | null;
+  last_scan_at: string | null;
+  open_findings: number;
+}
+
+export interface Finding {
+  id: number;
+  cve_id: string;
+  advisory_id: string | null;
+  package: string;
+  installed_version: string;
+  fixed_version: string | null;
+  patch_available: boolean | null;
+  distro_priority: string | null;
+  cvss_score: number | null;
+  first_seen: string | null;
+  asset_id: number;
+  site_id: string;
+  hostname: string | null;
+  ip_address: string;
+  role: string | null;
 }
 
 export interface SiteSummary {
@@ -64,6 +88,7 @@ export interface SiteSummary {
   assets: number;
   pending: number;
   open_findings: number;
+  last_seen: string | null;
 }
 
 export class Unauthorized extends Error {}
@@ -87,3 +112,28 @@ export async function postJson<T = unknown>(url: string, body: unknown): Promise
 }
 
 export const SEVERITIES: Severity[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
+
+/** "4 min ago", "3 h ago", "12 Dec" for an ISO timestamp. */
+export function ago(iso: string | null | undefined): string {
+  if (!iso) return "never";
+  const then = new Date(iso);
+  const s = (Date.now() - then.getTime()) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  if (s < 7 * 86400) return `${Math.floor(s / 86400)} d ago`;
+  return then.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+}
+
+/** Worst open tier per site, from the alerts' affected site lists. */
+export function worstTierBySite(alerts: Alert[]): Map<string, Severity> {
+  const out = new Map<string, Severity>();
+  for (const a of alerts) {
+    if (a.status === "RESOLVED") continue;
+    for (const site of a.affected_site_ids) {
+      const cur = out.get(site);
+      if (!cur || SEVERITIES.indexOf(a.severity) < SEVERITIES.indexOf(cur)) out.set(site, a.severity);
+    }
+  }
+  return out;
+}
