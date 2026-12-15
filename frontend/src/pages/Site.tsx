@@ -3,7 +3,7 @@ import { ago, getJson, Unauthorized, type Asset, type Finding } from "../api";
 import { groupAlerts } from "../alertGroups";
 import type { Fleet } from "../fleet";
 import { href, hrefQ } from "../router";
-import { ApprovalTag, EmptyState, PageHeader, Panel, SEV_TEXT, SeverityTag, Stat, Tag, td, th } from "../components/ui";
+import { ApprovalTag, deviceLabel, EmptyState, PageHeader, Panel, SEV_TEXT, SeverityTag, Stat, Tag, td, th } from "../components/ui";
 import { STALE_MS } from "./Sites";
 
 export default function Site({ fleet, siteId }: { fleet: Fleet; siteId: string }) {
@@ -38,7 +38,7 @@ export default function Site({ fleet, siteId }: { fleet: Fleet; siteId: string }
   return (
     <>
       <PageHeader title={siteId}
-        subtitle={<><a href={href("sites")} className="text-accent-strong hover:underline">Sites</a> / {siteId} · last agent report{" "}
+        subtitle={<><a href={href("sites")} className="text-accent-strong underline underline-offset-2">Sites</a> / {siteId} · last agent report{" "}
           <span className={stale ? "text-sev-high" : ""}>{ago(summary?.last_seen)}</span></>} />
       {error && <p role="alert" className="mb-4 border-l-2 border-sev-critical bg-sev-critical/10 px-3 py-2 text-sm">Couldn't load this site: {error}</p>}
 
@@ -87,11 +87,11 @@ export default function Site({ fleet, siteId }: { fleet: Fleet; siteId: string }
               {assets.map((a) => (
                 <tr key={a.id} className="border-b border-line/70 last:border-0">
                   <td className={td}><ApprovalTag status={a.status} /></td>
-                  <td className={td}>{a.hostname || <span className="text-ink-faint">not announced</span>}</td>
+                  <td className={`${td} whitespace-nowrap`}>{a.hostname || <span className="text-ink-faint">not announced</span>}</td>
                   <td className={`${td} font-mono text-xs`}>{a.ip_address}</td>
                   <td className={`${td} font-mono text-xs`}>{a.mac_address}</td>
                   <td className={`${td} text-xs`}>{a.role}</td>
-                  <td className={`${td} text-xs text-ink-muted`}>{[a.vendor, a.device_class].filter(Boolean).join(" · ") || "unknown"}</td>
+                  <td className={`${td} max-w-56 truncate text-xs text-ink-muted`} title={deviceLabel(a.vendor, a.device_class).title}>{deviceLabel(a.vendor, a.device_class).text}</td>
                   <td className={`${td} text-right tabular-nums ${a.open_findings ? "text-ink" : "text-ink-faint"}`}>{a.open_findings}</td>
                   <td className={`${td} text-xs text-ink-muted`} title={a.last_seen ?? undefined}>{ago(a.last_seen)}</td>
                 </tr>
@@ -105,7 +105,7 @@ export default function Site({ fleet, siteId }: { fleet: Fleet; siteId: string }
         {findings === null ? <p className="px-4 py-3 text-sm text-ink-faint">Loading…</p> : findings.length === 0 ? (
           <p className="px-4 py-3 text-sm text-ink-faint">No open findings.</p>
         ) : (
-          <table className="w-full text-xs">
+          <table className="w-full whitespace-nowrap text-xs">
             <thead className="border-b border-line">
               <tr><th className={th}>Advisory</th><th className={th}>Host</th><th className={th}>Package</th><th className={th}>Installed</th>
                 <th className={th}>Fixed in</th><th className={th}>Priority</th><th className={th}>First seen</th></tr>

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ago, postJson, Unauthorized, type ApprovalStatus, type Asset } from "../api";
 import type { Fleet } from "../fleet";
 import { hashQuery, href, replaceHashQuery } from "../router";
-import { ApprovalTag, Button, EmptyState, PageHeader, searchInput, td, th } from "../components/ui";
+import { ApprovalTag, deviceLabel, Button, EmptyState, PageHeader, searchInput, td, th } from "../components/ui";
 
 const PAGE = 50;
 export const APPROVABLE_ROLES = ["Store Router", "POS Back-of-House System", "Head Office Server", "Retail Workstation"];
@@ -161,7 +161,7 @@ export default function Assets({ fleet, queue = false }: { fleet: Fleet; queue?:
                       : prev.filter((id) => !pendingOnPage.some((a) => a.id === id)))} />
                 </th>
                 <th className={th}>Status</th><th className={th}>Site</th><th className={th}>Hostname</th><th className={th}>IP address</th>
-                <th className={th}>MAC address</th><th className={th}>Role</th><th className={th}>Device</th>
+                <th className={`${th} hidden 2xl:table-cell`}>MAC address</th>{!queue && <th className={th}>Role</th>}<th className={th}>Device</th>
                 <th className={`${th} text-right`}>Findings</th><th className={th}>Last seen</th>
               </tr>
             </thead>
@@ -178,11 +178,11 @@ export default function Assets({ fleet, queue = false }: { fleet: Fleet; queue?:
                     </td>
                     <td className={td}><ApprovalTag status={a.status} /></td>
                     <td className={`${td} whitespace-nowrap font-mono text-xs`}><a href={href("sites", a.site_id)} className="text-accent-strong hover:underline">{a.site_id}</a></td>
-                    <td className={td}>{a.hostname || <span className="text-ink-faint">not announced</span>}</td>
+                    <td className={`${td} whitespace-nowrap`} title={`MAC ${a.mac_address}`}>{a.hostname || <span className="text-ink-faint">not announced</span>}</td>
                     <td className={`${td} whitespace-nowrap font-mono text-xs`}>{a.ip_address}</td>
-                    <td className={`${td} font-mono text-xs`}>{a.mac_address}</td>
-                    <td className={`${td} whitespace-nowrap text-xs`}>{a.role}</td>
-                    <td className={`${td} text-xs text-ink-muted`}>{[a.vendor, a.device_class].filter(Boolean).join(" · ") || "unknown"}</td>
+                    <td className={`${td} hidden font-mono text-xs 2xl:table-cell`}>{a.mac_address}</td>
+                    {!queue && <td className={`${td} whitespace-nowrap text-xs`}>{a.role}</td>}
+                    <td className={`${td} max-w-56 truncate text-xs text-ink-muted`} title={deviceLabel(a.vendor, a.device_class).title}>{deviceLabel(a.vendor, a.device_class).text}</td>
                     <td className={`${td} text-right tabular-nums ${a.open_findings ? "text-ink" : "text-ink-faint"}`}>{a.open_findings}</td>
                     <td className={`${td} whitespace-nowrap text-xs text-ink-muted`} title={a.last_seen ?? undefined}>{ago(a.last_seen)}</td>
                   </tr>
