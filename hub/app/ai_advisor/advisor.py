@@ -108,9 +108,30 @@ class SydneyAIAdvisor:
             "</untrusted_advisory_data>"
         )
 
+    def check(self) -> dict:
+        """One tiny call to prove the project, key, region & model all work together.
+        A 404 means this model isn't served from this region for this project."""
+        if not settings.llm_enabled:
+            raise RuntimeError("LLM is not configured (set LLM_PROJECT)")
+        payload = {"contents": [{"role": "user", "parts": [{"text": "Reply with the single word OK."}]}],
+                   "generationConfig": {"temperature": 0, "maxOutputTokens": 8}}
+        headers = {"Authorization": f"Bearer {self._token_provider()}", "Content-Type": "application/json"}
+        client = self._client or httpx.Client(timeout=30)
+        try:
+            resp = client.post(self.url, headers=headers, json=payload)
+        finally:
+            if self._client is None:
+                client.close()
+        if resp.status_code == 404:
+            raise RuntimeError(f"{settings.llm_model} isn't available in {settings.llm_region} for this project (404)")
+        resp.raise_for_status()
+        body = resp.json()
+        return {"endpoint": self.url.split("/v1/")[0], "model": settings.llm_model,
+                "model_version": body.get("modelVersion"), "status": resp.status_code}
+
     def generate_remediation(self, req: SanitizedLLMRequest) -> GroundedRemediationOutput:
         if not settings.llm_enabled:
-            raise RuntimeError("LLM is not configured (set LLM_PROJECT and LLM_MODEL)")
+            raise RuntimeError("LLM is not configured (set LLM_PROJECT)")
         payload = {
             "contents": [{"role": "user", "parts": [{"text": self.build_prompt(req)}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},

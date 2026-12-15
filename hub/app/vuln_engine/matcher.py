@@ -19,6 +19,7 @@ class AdvisoryRange:
     versions: tuple[str, ...] = ()
     summary: str = ""
     priority: Optional[str] = None
+    cvss: Optional[float] = None
 
 
 @dataclass
@@ -32,6 +33,7 @@ class Match:
     summary: str
     scheme: str = "generic"
     priority: Optional[str] = None
+    cvss: Optional[float] = None
 
 
 def version_in_range(installed: str, adv: AdvisoryRange) -> bool:
@@ -65,6 +67,7 @@ def _expand(adv: AdvisoryRange, package_label: str, installed: str) -> list[Matc
             summary=adv.summary,
             scheme=adv.scheme,
             priority=adv.priority,
+            cvss=adv.cvss,
         )
         for cve in cves
         if cve.startswith(("CVE-", "DEMO-"))  # DEMO- only comes from app/demo.py seed data
