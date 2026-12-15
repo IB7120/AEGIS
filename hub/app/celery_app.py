@@ -109,14 +109,10 @@ def evaluate_and_alert() -> dict:
     from app.alerts.dispatch import notify_changes
 
     with _session() as db, _http() as client:
-        open_total = 0
-        from sqlalchemy import select
-        from app.database import Asset
-
-        for asset in db.scalars(select(Asset)).all():
-            open_count, _ = pipeline.evaluate_asset(db, asset)
-            open_total += open_count
-        db.commit()
+        def checkpoint():
+            db.commit()
+            db.expunge_all()
+        open_total = pipeline.evaluate_fleet(db, checkpoint)
         try:
             pipeline.refresh_epss(db, client)
             db.commit()

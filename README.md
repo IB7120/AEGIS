@@ -111,3 +111,12 @@ cd frontend && npm ci && npm run dev   # proxies /api to a hub you run with uvic
 ```
 
 CI (`.github/workflows/ci.yml`) runs the hub, agent & frontend checks, verifies the Alembic migrations match the models on Postgres 16, and builds all 3 images.
+
+### Load tests
+
+Two scripts in `tools/loadtest/` check the hub at fleet size. Both need a running Postgres; neither is part of CI.
+
+- `ingest_load.py` sends ARP, DHCP & mDNS reports for 125 stores × 40 devices (11,000 reports, 64 at a time) to a running hub. Last run: 11,000 of 11,000 accepted at 206 reports/s, p95 874 ms, 20 Postgres connections, 5,000 assets with no duplicates.
+- `scan_bench.py` loads real Ubuntu (OSV) & Windows (MSRC) advisories, seeds 145 Ubuntu servers, 375 Windows workstations & 4,500 passive devices, then times the nightly evaluate step twice. Last run: first cycle 87 s + 4 s to rebuild alerts (639,435 findings, 3,420 alerts), second cycle 41 s + 3 s with 0 notifications, 498 MB peak.
+
+Each API worker & Celery process keeps its own connection pool: `DB_POOL_SIZE` (5) plus `DB_MAX_OVERFLOW` (5). With 4 API workers, 4 Celery processes & beat that's at most 90 connections, under Postgres's default limit of 100. Raise `max_connections` in Postgres before you raise either setting.
