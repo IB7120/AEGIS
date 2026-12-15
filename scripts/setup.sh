@@ -18,6 +18,13 @@ need openssl
 docker compose version >/dev/null 2>&1 || { echo "Docker Compose v2 is required (docker compose ...)." >&2; exit 1; }
 
 # 1. Secrets. Hex keeps them safe inside URLs like DATABASE_URL without escaping.
+PROJECT="${COMPOSE_PROJECT_NAME:-$(basename "$PWD" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9_-')}"
+if [ ! -f .env ] && docker volume inspect "${PROJECT}_pg_data" >/dev/null 2>&1; then
+  # Postgres keeps the password it was created with, so new secrets would lock the hub out
+  echo "Found database volume ${PROJECT}_pg_data from an earlier install, but no .env." >&2
+  echo "Restore the old .env, or delete the old data with: docker compose down -v" >&2
+  exit 1
+fi
 if [ ! -f .env ]; then
   PG_PW=$(openssl rand -hex 24)
   REDIS_PW=$(openssl rand -hex 24)
