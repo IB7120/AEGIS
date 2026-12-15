@@ -43,7 +43,8 @@ def _post(client: httpx.Client, url: str, payload: dict, channel: str) -> bool:
             log.error("%s webhook returned %s: %s", channel, resp.status_code, resp.text[:300])
         except httpx.HTTPError as exc:
             log.error("%s webhook failed (attempt %d): %s", channel, attempt, exc)
-        time.sleep(2)
+        if attempt == 1:
+            time.sleep(2)
     return False
 
 
