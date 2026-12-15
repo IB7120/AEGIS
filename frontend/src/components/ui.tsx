@@ -108,14 +108,16 @@ export function EmptyState({ title, children }: { title: string; children?: Reac
 }
 
 /** A number with its label, for the overview strip. */
-export function Stat({ label, value, note, accent }: { label: string; value: ReactNode; note?: ReactNode; accent?: string }) {
-  return (
-    <div className="border border-line bg-panel px-4 py-3">
+export function Stat({ label, value, note, accent, to }: { label: string; value: ReactNode; note?: ReactNode; accent?: string; to?: string }) {
+  const body = (
+    <>
       <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-muted">{label}</div>
       <div className={`mt-1 text-2xl font-semibold tabular-nums ${accent ?? "text-ink"}`}>{value}</div>
       {note && <div className="mt-0.5 text-xs text-ink-faint">{note}</div>}
-    </div>
+    </>
   );
+  const box = "block border border-line bg-panel px-4 py-3";
+  return to ? <a href={to} className={`${box} hover:border-line-strong hover:bg-panel-2`}>{body}</a> : <div className={box}>{body}</div>;
 }
 
 export const th = "px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wider text-ink-muted";
