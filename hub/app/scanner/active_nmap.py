@@ -11,7 +11,7 @@ class GatekeeperViolationError(PermissionError):
     """Raised when an active scan is attempted on an unapproved, excluded, or passive-only asset."""
 
 
-def build_safe_nmap_arguments(requested_ports: str = "1-1024,3389,5432,8080,8443") -> str:
+def build_safe_nmap_arguments(requested_ports: str = "1-1024,3389,5432,5986,8080,8443") -> str:
     """
     Constructs rate-limited (-T2) Nmap arguments with NO exploit scripts
     and permanently excludes print ports 9100, 515, and 631.
@@ -27,7 +27,7 @@ def run_gated_active_scan(
     asset: Asset,
     excluded_ips: Iterable[str],
     sensitive_vlans: Iterable[int],
-    requested_ports: str = "1-1024,3389,5432,8080,8443",
+    requested_ports: str = "1-1024,3389,5432,5986,8080,8443",
 ) -> dict:
     # Enforce Default-Deny & Legacy Protections before invoking Nmap
     if asset.status != ApprovalStatus.APPROVED:

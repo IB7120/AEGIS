@@ -15,15 +15,16 @@ from sqlalchemy.orm import Session
 from app.alerts.engine import calculate_composite_risk_score, determine_dispatch_tier, vendor_severity
 from app.config import settings
 from app.database import (
-    Advisory, AlertStatus, ApprovalStatus, Asset, CveIntel, Finding, FindingStatus, FleetAlert,
+    Advisory, AlertStatus, ApprovalStatus, Asset, AssetRole, CveIntel, Finding, FindingStatus, FleetAlert,
 )
 from app.gatekeeper.classifier import AUTH_ELIGIBLE_ROLES
-from app.threat_intel import feeds, osv
+from app.threat_intel import feeds, msrc, osv
 from app.vuln_engine.cpe import normalize_cpe, parse_cpe
 from app.vuln_engine.matcher import AdvisoryRange, Match, dedupe, match_cpes, match_packages
 
 log = logging.getLogger("dcc.pipeline")
 
+WINDOWS = "windows"   # Asset.os_release for WinRM-scanned hosts; installed_packages = {msrc product: build}
 SEVERITY_RANK = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
 
 
@@ -39,12 +40,20 @@ def _ecosystem_scope(prefixes: list[str]):
                  for p in prefixes])
 
 
+def windows_products(db: Session) -> set[str]:
+    """MSRC product names (lower-case) of every scanned Windows asset."""
+    products: set[str] = set()
+    for asset in db.scalars(select(Asset).where(Asset.os_release == WINDOWS)).all():
+        products.update((asset.installed_packages or {}).keys())
+    return products
+
+
 def fleet_inventory(db: Session) -> tuple[dict[str, set[str]], set[str]]:
     """(os_release -> package names advisories would use, set of CPE 2.3 strings)."""
     packages: dict[str, set[str]] = defaultdict(set)
     cpes: set[str] = set()
     for asset in db.scalars(select(Asset)).all():
-        if asset.os_release:
+        if asset.os_release and asset.os_release != WINDOWS:
             names = asset.source_packages if asset.package_scheme == "deb" else asset.installed_packages
             packages[asset.os_release].update((names or {}).keys())
         for raw in asset.cpes or []:
@@ -99,6 +108,13 @@ def refresh_distro_advisories(db: Session, client: httpx.Client,
     return counts
 
 
+def refresh_windows_advisories(db: Session, client: httpx.Client, products: set[str]) -> int:
+    if not products:
+        return 0
+    rows = msrc.fetch_windows_advisories(client, products, settings.msrc_months)
+    return store_advisories(db, "msrc", Advisory.package.in_(list(products)), rows)
+
+
 def refresh_cpe_advisories(db: Session, client: httpx.Client, cpes: set[str]) -> int:
     total = 0
     by_product: dict[str, list[str]] = defaultdict(list)
@@ -142,7 +158,13 @@ def _to_range(a: Advisory) -> AdvisoryRange:
 
 def match_asset(db: Session, asset: Asset) -> list[Match]:
     matches: list[Match] = []
-    if asset.os_release:
+    if asset.os_release == WINDOWS:
+        installed = asset.installed_packages or {}
+        if installed:
+            rows = db.scalars(select(Advisory).where(
+                Advisory.source == "msrc", Advisory.package.in_(list(installed)))).all()
+            matches += match_packages(installed, (_to_range(r) for r in rows))
+    elif asset.os_release:
         _, prefixes = osv.ecosystem_prefixes(asset.os_release)
         installed = asset.source_packages if asset.package_scheme == "deb" else asset.installed_packages
         installed = installed or {}
@@ -290,36 +312,61 @@ def dispatch_tier(alert: FleetAlert) -> str:
 
 # --- Scanning ----------------------------------------------------------------
 
-def scan_asset(db: Session, asset: Asset, vault=None, nmap_runner=None, inventory_runner=None) -> Optional[str]:
+def _platform(asset: Asset) -> str:
+    """Which read-only protocol fits: SNMPv3 for routers, WinRM when 5986 answers, else SSH."""
+    if asset.role == AssetRole.STORE_ROUTER:
+        return "snmp"
+    ports = {p.get("port") if isinstance(p, dict) else p for p in (asset.open_ports or [])}
+    return "winrm" if 5986 in ports else "ssh"
+
+
+def scan_asset(db: Session, asset: Asset, vault=None, nmap_runner=None, inventory_runner=None,
+               windows_runner=None, router_runner=None) -> Optional[str]:
     """Active + credentialed scan of one approved asset. Returns an error string or None.
 
     The runners are injectable so tests (and demo mode) never touch a real network.
     """
     from app.scanner.active_nmap import run_gated_active_scan
-    from app.scanner.auth_readonly import collect_linux_inventory
+    from app.scanner.auth_readonly import collect_linux_inventory, collect_windows_inventory
+    from app.scanner.snmp_readonly import collect_router_inventory
 
     nmap_runner = nmap_runner or run_gated_active_scan
     inventory_runner = inventory_runner or collect_linux_inventory
+    windows_runner = windows_runner or collect_windows_inventory
+    router_runner = router_runner or collect_router_inventory
     errors = []
+    nmap_cpes: set[str] = set()
     try:
         result = nmap_runner(asset, settings.excluded_ips, settings.sensitive_vlans)
         asset.open_ports = result["open_ports"]
-        asset.cpes = sorted({c for c in (normalize_cpe(x) for x in result["cpes"]) if c})
+        nmap_cpes = {c for c in (normalize_cpe(x) for x in result["cpes"]) if c}
+        asset.cpes = sorted(nmap_cpes)
     except Exception as exc:  # noqa: BLE001 - one failed host must not stop the fleet scan
         errors.append(f"nmap: {exc}")
 
     if asset.role in AUTH_ELIGIBLE_ROLES:
+        platform = _platform(asset)
         try:
             if vault is None:
                 from app.scanner.vault_client import ZoneVaultClient
                 vault = ZoneVaultClient()
-            inv = inventory_runner(asset, vault)
-            asset.os_release, asset.package_scheme = inv.os_release, inv.scheme
-            asset.os_family = inv.os_release or asset.os_family
-            asset.installed_packages, asset.source_packages = inv.packages, inv.source_packages
+            if platform == "snmp":
+                inv = router_runner(asset, vault)
+                asset.cpes = sorted(nmap_cpes | {c for c in (normalize_cpe(x) for x in inv.cpes) if c})
+                asset.os_family = inv.description or asset.os_family
+            elif platform == "winrm":
+                inv = windows_runner(asset, vault)
+                asset.os_release, asset.package_scheme = WINDOWS, "win"
+                asset.os_family = inv.raw.get("ProductName") or "Windows"
+                asset.installed_packages, asset.source_packages = {inv.product: inv.build}, {}
+            else:
+                inv = inventory_runner(asset, vault)
+                asset.os_release, asset.package_scheme = inv.os_release, inv.scheme
+                asset.os_family = inv.os_release or asset.os_family
+                asset.installed_packages, asset.source_packages = inv.packages, inv.source_packages
             asset.auth_exception_reason = None
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"credentialed: {exc}")
+            errors.append(f"credentialed ({platform}): {exc}")
             asset.auth_exception_reason = f"Credentialed scan failed: {exc}"[:1000]
 
     asset.last_scan_at = _now()
