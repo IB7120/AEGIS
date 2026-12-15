@@ -12,7 +12,7 @@ import httpx
 from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
-from app.alerts.engine import calculate_composite_risk_score, determine_dispatch_tier
+from app.alerts.engine import calculate_composite_risk_score, determine_dispatch_tier, vendor_severity
 from app.config import settings
 from app.database import (
     Advisory, AlertStatus, ApprovalStatus, Asset, CveIntel, Finding, FindingStatus, FleetAlert,
@@ -136,7 +136,7 @@ def _to_range(a: Advisory) -> AdvisoryRange:
         advisory_id=a.advisory_id, cve_ids=a.cve_ids or [], package=a.package, scheme=a.scheme,
         introduced=a.introduced, introduced_inclusive=a.introduced_inclusive if a.introduced_inclusive is not None else True,
         fixed=a.fixed, last_affected=a.last_affected, versions=tuple(a.versions or ()), summary=a.summary or "",
-        priority=a.distro_priority,
+        priority=a.distro_priority, cvss=a.cvss_score,
     )
 
 
@@ -173,11 +173,11 @@ def record_findings(db: Session, asset: Asset, matches: list[Match]) -> tuple[in
             db.add(Finding(asset_id=asset.id, cve_id=m.cve_id, advisory_id=m.advisory_id,
                            package_or_cpe=m.package_or_cpe, installed_version=m.installed_version,
                            fixed_version=m.fixed_version, patch_available=m.patch_available,
-                           distro_priority=m.priority, first_seen=now, last_seen=now))
+                           distro_priority=m.priority, cvss_score=m.cvss, first_seen=now, last_seen=now))
         else:
             f.installed_version, f.fixed_version = m.installed_version, m.fixed_version
             f.patch_available, f.last_seen = m.patch_available, now
-            f.distro_priority = m.priority
+            f.distro_priority, f.cvss_score = m.priority, m.cvss
             if f.status == FindingStatus.RESOLVED:
                 f.status, f.resolved_at = FindingStatus.OPEN, None
     resolved = 0
@@ -231,7 +231,8 @@ def rebuild_alerts(db: Session) -> list[tuple[FleetAlert, str]]:
         g = groups.setdefault(key, {"cve": finding.cve_id, "role": role, "sites": set(), "assets": set(),
                                     "score": 0.0, "severity": "LOW", "patch": True})
         score, severity = calculate_composite_risk_score(
-            bool(ci and ci.in_kev), ci.epss if ci else 0.0, bool(asset.internet_exposed), asset.criticality or 5)
+            bool(ci and ci.in_kev), ci.epss if ci else 0.0, bool(asset.internet_exposed), asset.criticality or 5,
+            vendor_severity=vendor_severity(finding.distro_priority, finding.cvss_score))
         g["sites"].add(asset.site_id)
         g["assets"].add(asset.id)
         g["patch"] = g["patch"] and bool(finding.patch_available)

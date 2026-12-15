@@ -20,12 +20,12 @@ class Settings(BaseSettings):
     cookie_secure: bool = True
 
     # Sydney-region Cloud LLM (Zero Data Retention)
-    # Optional. Leave LLM_PROJECT or LLM_MODEL empty and the hub runs without AI remediation text.
-    # Pick a model ID that Google lists for australia-southeast1 on
-    # https://docs.cloud.google.com/gemini/platform/resources/locations
+    # Optional. Leave LLM_PROJECT empty and the hub runs without AI remediation text.
+    # gemini-3.5-flash is listed in Google's data-residency table for australia-southeast1
+    # (checked 15 Dec 2026). Confirm on your own project with: python -m app.manage check-llm
     llm_project: str = ""
     llm_region: str = "australia-southeast1"
-    llm_model: str = ""
+    llm_model: str = "gemini-3.5-flash"
     # Path to a service-account JSON key with roles/aiplatform.user; empty = workload identity
     google_application_credentials: str = ""
 

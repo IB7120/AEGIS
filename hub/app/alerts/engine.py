@@ -1,6 +1,22 @@
-from typing import Literal
+from typing import Literal, Optional
 
 DispatchTier = Literal["INSTANT_PUSH", "DAILY_DIGEST", "DASHBOARD_ONLY"]
+
+
+SEVERITY_ORDER = ["LOW", "MEDIUM", "HIGH", "CRITICAL"]
+
+# The vendor's own rating sets a floor one step below it. KEV, EPSS & exposure still
+# decide whether something reaches CRITICAL and pages someone at 2am.
+VENDOR_FLOOR = {"critical": "HIGH", "high": "MEDIUM"}
+
+
+def vendor_severity(distro_priority: Optional[str], cvss: Optional[float]) -> Optional[str]:
+    """Worst of the distro's priority (Ubuntu: negligible..critical) and the CVSS base score band."""
+    ranks = {"negligible": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+    best = ranks.get((distro_priority or "").lower(), -1)
+    if cvss is not None:
+        best = max(best, 4 if cvss >= 9.0 else 3 if cvss >= 7.0 else 2 if cvss >= 4.0 else 1)
+    return {4: "critical", 3: "high", 2: "medium", 1: "low", 0: "negligible"}.get(best)
 
 
 def calculate_composite_risk_score(
@@ -8,6 +24,7 @@ def calculate_composite_risk_score(
     epss_score: float,
     internet_exposed: bool,
     asset_criticality: int,
+    vendor_severity: Optional[str] = None,
 ) -> tuple[float, str]:
     """
     Composite Risk Score (0-100):
@@ -15,6 +32,9 @@ def calculate_composite_risk_score(
     - FIRST EPSS probability (0.0-1.0): up to +30
     - Internet Exposure: +15
     - Asset Criticality (1-15): up to +15
+
+    Then a floor from the vendor's rating: critical is at least HIGH, high is at least
+    MEDIUM. Without it, a brand-new critical CVE with no EPSS score yet came out LOW.
     """
     score = 0.0
     if in_cisa_kev:
@@ -33,6 +53,9 @@ def calculate_composite_risk_score(
         severity = "MEDIUM"
     else:
         severity = "LOW"
+    floor = VENDOR_FLOOR.get((vendor_severity or "").lower())
+    if floor and SEVERITY_ORDER.index(floor) > SEVERITY_ORDER.index(severity):
+        severity = floor
     return score, severity
 
 

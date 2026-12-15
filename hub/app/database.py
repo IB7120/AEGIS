@@ -158,6 +158,7 @@ class Finding(Base):
     fixed_version = Column(String(128), nullable=True)
     patch_available = Column(Boolean, default=True)
     distro_priority = Column(String(16), nullable=True)
+    cvss_score = Column(Float, nullable=True)
     status = Column(Enum(FindingStatus), default=FindingStatus.OPEN, nullable=False)
     first_seen = Column(DateTime(timezone=True), default=_utcnow)
     last_seen = Column(DateTime(timezone=True), default=_utcnow)

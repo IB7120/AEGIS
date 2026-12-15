@@ -188,3 +188,18 @@ def test_instant_dispatch_checks_status_and_formats_payloads(db, monkeypatch):
     assert sent == 2                                                # Teams + PagerDuty succeeded
     teams_body = next(b for u, b in seen if "teams" in u)
     assert b"application/vnd.microsoft.card.adaptive" in teams_body
+
+
+def test_vendor_severity_floor():
+    from app.alerts.engine import calculate_composite_risk_score, vendor_severity
+    assert vendor_severity("critical", None) == "critical"
+    assert vendor_severity("low", 9.8) == "critical"
+    assert vendor_severity(None, 7.5) == "high"
+    assert vendor_severity(None, None) is None
+    # The demo's unfixed critical glibc issue: no KEV, no EPSS, criticality 13
+    assert calculate_composite_risk_score(False, 0.0, False, 13, "critical")[1] == "HIGH"
+    assert calculate_composite_risk_score(False, 0.0, False, 13, "high")[1] == "MEDIUM"
+    assert calculate_composite_risk_score(False, 0.0, False, 13, "medium")[1] == "LOW"
+    # A floor never lowers a severity, and only KEV/score reach CRITICAL
+    assert calculate_composite_risk_score(True, 0.0, False, 5, "low")[1] == "CRITICAL"
+    assert calculate_composite_risk_score(False, 0.0, False, 15, "critical")[1] != "CRITICAL"

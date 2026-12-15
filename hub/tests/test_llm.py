@@ -75,3 +75,19 @@ def test_proxy_context_round_trip_via_store():
     # A different proxy instance (another worker) can rehydrate from the shared store
     other = AllowlistPrivacyProxy(store=store)
     assert other.rehydrate_response(corr, {})["local_context"]["site_ids"] == ["STORE-001"]
+
+
+def test_default_model_is_sydney_gemini_and_check_reports_404(monkeypatch):
+    from app.config import Settings
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    assert Settings(_env_file=None).llm_model == "gemini-3.5-flash"
+    monkeypatch.setattr(adv_mod.settings, "llm_project", "acme-sec")
+    monkeypatch.setattr(adv_mod.settings, "llm_model", "gemini-3.5-flash")
+    ok = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json={"modelVersion": "gemini-3.5-flash-001", "candidates": []})))
+    result = SydneyAIAdvisor(token_provider=lambda: "t", client=ok).check()
+    assert result["endpoint"] == "https://australia-southeast1-aiplatform.googleapis.com"
+    assert result["model_version"] == "gemini-3.5-flash-001"
+    missing = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404, json={})))
+    with pytest.raises(RuntimeError, match="isn't available in australia-southeast1"):
+        SydneyAIAdvisor(token_provider=lambda: "t", client=missing).check()

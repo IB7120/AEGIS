@@ -6,6 +6,7 @@
   python -m app.manage seed-demo                       (sample stores, findings & alerts)
   python -m app.manage clear-demo
   python -m app.manage admin-count                     (used by setup.sh)
+  python -m app.manage check-llm                       (one test call to the Sydney Gemini endpoint)
 
 create-admin reads the password from DCC_ADMIN_PASSWORD if set (used by setup.sh),
 otherwise it prompts.
@@ -23,6 +24,14 @@ MIN_PASSWORD_LEN = 14
 
 
 def main(argv: list[str]) -> int:
+    if argv == ["check-llm"]:
+        from app.ai_advisor.advisor import SydneyAIAdvisor
+        try:
+            print(SydneyAIAdvisor().check())
+        except Exception as exc:  # noqa: BLE001
+            print(f"LLM check failed: {exc}")
+            return 1
+        return 0
     if argv == ["admin-count"]:
         with get_sessionmaker()() as db:
             print(len(db.scalars(select(AdminUser.id)).all()))
