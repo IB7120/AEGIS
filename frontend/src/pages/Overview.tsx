@@ -1,6 +1,7 @@
 import { SEVERITIES, type Severity } from "../api";
 import type { Fleet } from "../fleet";
-import { href } from "../router";
+import { href, hrefQ } from "../router";
+import { groupAlerts } from "../alertGroups";
 import { EmptyState, PageHeader, Panel, SEV_BG, SEV_LABEL, SEV_TEXT, SeverityTag, Stat, Tag, td, th } from "../components/ui";
 
 /** One stacked bar of open alerts by tier, with a legend that carries the counts. */
@@ -35,18 +36,22 @@ export default function Overview({ fleet }: { fleet: Fleet }) {
   const sitesWithFindings = sites.filter((s) => s.open_findings > 0).length;
   const worstSites = [...sites].sort((a, b) => b.open_findings - a.open_findings || b.pending - a.pending).slice(0, 8);
   const maxFindings = Math.max(1, ...worstSites.map((s) => s.open_findings));
-  const topAlerts = alerts.slice(0, 6); // the hub already sorts by composite risk score
+  const groups = groupAlerts(alerts);
+  const topGroups = groups.slice(0, 6);
 
   return (
     <>
       <PageHeader title="Fleet overview" subtitle={`${sites.length} sites reporting · ${totalAssets} known assets`} />
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        <Stat label="Open alerts" value={alerts.length} note="Not resolved" />
-        <Stat label="Critical" value={counts.CRITICAL} accent={counts.CRITICAL ? SEV_TEXT.CRITICAL : undefined} note="Instant-notify tier" />
-        <Stat label="CISA KEV" value={kev} accent={kev ? SEV_TEXT.CRITICAL : undefined} note="Exploited in the wild" />
-        <Stat label="No vendor patch" value={noPatch} accent={noPatch ? SEV_TEXT.MEDIUM : undefined} note="Containment only" />
-        <Stat label="Pending approval" value={pending.length} accent={pending.length ? SEV_TEXT.MEDIUM : undefined} note="Default-deny queue" />
+        <Stat label="Open alerts" value={alerts.length} note={`${groups.length} advisories`} to={href("alerts")} />
+        <Stat label="Critical" value={counts.CRITICAL} accent={counts.CRITICAL ? SEV_TEXT.CRITICAL : undefined} note="Instant-notify tier"
+          to={hrefQ(["alerts"], { tier: "CRITICAL" })} />
+        <Stat label="CISA KEV" value={kev} accent={kev ? SEV_TEXT.CRITICAL : undefined} note="Exploited in the wild" to={hrefQ(["alerts"], { kev: "1" })} />
+        <Stat label="No vendor patch" value={noPatch} accent={noPatch ? SEV_TEXT.MEDIUM : undefined} note="Containment only"
+          to={hrefQ(["alerts"], { nopatch: "1" })} />
+        <Stat label="Pending approval" value={pending.length} accent={pending.length ? SEV_TEXT.MEDIUM : undefined} note="Default-deny queue"
+          to={href("approvals")} />
         <Stat label="Sites with findings" value={`${sitesWithFindings}/${sites.length}`} note="Open findings > 0" />
       </div>
 
@@ -55,9 +60,9 @@ export default function Overview({ fleet }: { fleet: Fleet }) {
       </Panel>
 
       <div className="mt-4 grid gap-4 xl:grid-cols-5">
-        <Panel title="Highest-risk alerts" className="xl:col-span-3" bodyClass=""
+        <Panel title="Highest-risk advisories" className="xl:col-span-3" bodyClass=""
           actions={<a href={href("alerts")} className="text-xs text-accent-strong hover:underline">All alerts</a>}>
-          {loaded && topAlerts.length === 0 ? (
+          {loaded && topGroups.length === 0 ? (
             <div className="p-4"><EmptyState title="No open alerts">Alerts appear after the nightly scan.</EmptyState></div>
           ) : (
             <div className="overflow-x-auto">
@@ -66,19 +71,19 @@ export default function Overview({ fleet }: { fleet: Fleet }) {
                   <tr><th className={th}>Tier</th><th className={`${th} text-right`}>Score</th><th className={th}>Alert</th><th className={`${th} text-right`}>Sites</th></tr>
                 </thead>
                 <tbody>
-                  {topAlerts.map((a) => (
-                    <tr key={a.id} className="border-b border-line/70 last:border-0">
-                      <td className={td}><SeverityTag severity={a.severity} /></td>
-                      <td className={`${td} text-right font-semibold tabular-nums ${SEV_TEXT[a.severity]}`}>{Math.round(a.composite_risk_score)}</td>
+                  {topGroups.map((g) => (
+                    <tr key={g.key} className="border-b border-line/70 last:border-0">
+                      <td className={td}><SeverityTag severity={g.severity} /></td>
+                      <td className={`${td} text-right font-semibold tabular-nums ${SEV_TEXT[g.severity]}`}>{g.score}</td>
                       <td className={td}>
-                        <div className="text-ink">{a.headline ?? a.cve_id}</div>
+                        <a href={hrefQ(["alerts"], { q: g.cveId ?? g.headline })} className="text-ink hover:underline">{g.headline}</a>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-ink-faint">
-                          <span className="font-mono">{a.cve_id}</span>
-                          {a.in_cisa_kev && <Tag tone="kev">KEV</Tag>}
-                          {a.patch_available === false && <Tag tone="warn">No patch</Tag>}
+                          <span className="font-mono">{g.cveId}</span>
+                          {g.inKev && <Tag tone="kev">KEV</Tag>}
+                          {g.noPatch && <Tag tone="warn">No patch</Tag>}
                         </div>
                       </td>
-                      <td className={`${td} text-right tabular-nums`}>{a.affected_site_ids.length}</td>
+                      <td className={`${td} text-right tabular-nums`}>{g.siteIds.length}</td>
                     </tr>
                   ))}
                 </tbody>
