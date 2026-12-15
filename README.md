@@ -64,9 +64,23 @@ The hub certificate must name the DNS name the agents use. Pass it when creating
 
 ## Credentialed scans (Vault)
 
-Scans read SSH keys from HashiCorp Vault KV v2 at `secret/cyber-consultant/<zone>/ssh-readonly`, with fields `username`, `private_key` & `known_hosts`. The zones are `head-office-servers`, `store-routers` & `pos-boh`. Host keys come from `known_hosts`; an unknown host key is rejected, never trusted on first use. The scan runs 3 fixed commands (`dpkg-query`, `rpm -qa`, `cat /etc/os-release`) and nothing else.
+Every approved server, POS back-of-house box, workstation & router gets one read-only check a night. The protocol depends on the device:
+
+| Device | How it's read | Vault path (KV v2, mount `secret`) | Fields |
+|---|---|---|---|
+| Linux | SSH, 3 fixed commands (`dpkg-query`, `rpm -qa`, `cat /etc/os-release`) | `cyber-consultant/<zone>/ssh-readonly` | `username`, `private_key`, `known_hosts` |
+| Windows (WinRM HTTPS on 5986 answers) | One fixed PowerShell line that reads the OS build from the registry | `cyber-consultant/<zone>/winrm-readonly` | `username`, `password` |
+| Store routers & firewalls | SNMPv3 authPriv, 4 fixed GETs (no WALK, no SET) | `cyber-consultant/store-routers/snmpv3-readonly` | `username`, `auth_key`, `priv_key`, optional `auth_protocol` (SHA256), `priv_protocol` (AES128) |
+
+Zones are `head-office-servers`, `store-routers`, `pos-boh` & `workstations`. SSH host keys come from `known_hosts`, and an unknown key is rejected rather than trusted on first use. WinRM validates the host's certificate; set `WINRM_CA_BUNDLE` if your CA isn't in the system store.
 
 Set `VAULT_ADDR` and either `VAULT_ROLE_ID` + `VAULT_SECRET_ID` (AppRole, preferred) or `VAULT_TOKEN` in `.env`. Without Vault the hub still runs; scans record an error on each asset & passive discovery keeps working.
+
+**Linux** packages are matched against OSV.dev's Ubuntu, Debian & Red Hat advisories with dpkg & rpm version rules.
+
+**Windows** is matched by OS build. Microsoft's Security Update Guide (api.msrc.microsoft.com) lists, for each CVE & Windows version, the build that fixes it (for example 19045.7943 for Windows 10 22H2 in December 2026). Updates are cumulative, so a machine below that build is missing the fix. The hub loads the last `MSRC_MONTHS` (default 12) of monthly documents for the Windows versions in the fleet. Machines enrolled in hotpatching run their own build line and can show findings until their next baseline update.
+
+**Routers**: the SNMP answers become CPEs (Cisco IOS & IOS XE, Juniper Junos, FortiOS, MikroTik RouterOS) and go through NVD matching like Nmap's service CPEs.
 
 ## Alerts
 

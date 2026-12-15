@@ -11,6 +11,10 @@ class Settings(BaseSettings):
     vault_role_id: str = ""
     vault_secret_id: str = ""
     vault_approle_mount: str = "approle"
+    # CA bundle that signed the Windows hosts' WinRM HTTPS certificates; empty = system store
+    winrm_ca_bundle: str = ""
+    # Months of Microsoft security updates to load for Windows matching (about 20 MB each)
+    msrc_months: int = 12
     vault_mount_point: str = "secret"
 
     # Auth: signs admin session cookies. Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"

@@ -162,7 +162,7 @@ def test_scan_errors_are_recorded_not_raised(db):
         raise TimeoutError("host down")
 
     err = pipeline.scan_asset(db, a, vault=object(), nmap_runner=boom, inventory_runner=boom)
-    assert "nmap: host down" in err and "credentialed: host down" in err
+    assert "nmap: host down" in err and "credentialed (ssh): host down" in err
 
 
 def test_instant_dispatch_checks_status_and_formats_payloads(db, monkeypatch):

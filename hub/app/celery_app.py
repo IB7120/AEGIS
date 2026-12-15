@@ -65,6 +65,8 @@ def refresh_intel() -> dict:
         db.commit()
         result["nvd"] = pipeline.refresh_cpe_advisories(db, client, cpes)
         db.commit()
+        result["msrc"] = pipeline.refresh_windows_advisories(db, client, pipeline.windows_products(db))
+        db.commit()
     log.info("Threat intel refreshed: %s", result)
     return result
 

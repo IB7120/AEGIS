@@ -22,6 +22,8 @@ AUTH_ELIGIBLE_ROLES = {
     AssetRole.HEAD_OFFICE_SERVER,
     AssetRole.STORE_ROUTER,
     AssetRole.POS_BOH,
+    # Workstations accept credentials, so PCI DSS 11.3.1.2 expects an authenticated scan
+    AssetRole.WORKSTATION,
 }
 
 

@@ -1,5 +1,6 @@
 import csv
 import io
+import json
 import paramiko
 import winrm
 from dataclasses import dataclass, field
@@ -21,10 +22,16 @@ ROLE_TO_ZONE = {
     AssetRole.HEAD_OFFICE_SERVER: "head-office-servers",
     AssetRole.STORE_ROUTER: "store-routers",
     AssetRole.POS_BOH: "pos-boh",
+    AssetRole.WORKSTATION: "workstations",
 }
 
+# One fixed, read-only PowerShell line: registry values that identify the OS build.
+# Get-HotFix isn't used because cumulative updates make the build number the better signal.
 ALLOWED_WINRM_PS = (
-    "Get-HotFix | Select-Object HotFixID,InstalledOn | ConvertTo-Json -Compress"
+    "$k = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'; "
+    "[pscustomobject]@{ProductName=$k.ProductName; DisplayVersion=$k.DisplayVersion; "
+    "ReleaseId=$k.ReleaseId; CurrentBuild=$k.CurrentBuild; UBR=$k.UBR; "
+    "InstallationType=$k.InstallationType; Arch=$env:PROCESSOR_ARCHITECTURE} | ConvertTo-Json -Compress"
 )
 
 
@@ -139,18 +146,43 @@ def collect_linux_inventory(asset: Asset, vault: ZoneVaultClient) -> LinuxInvent
         client.close()
 
 
-def fetch_windows_hotfixes_readonly(asset: Asset, vault: ZoneVaultClient, zone: str) -> str:
+@dataclass
+class WindowsInventory:
+    product: Optional[str]          # MSRC product name, lower-case
+    build: Optional[str]            # "19045.7846"
+    raw: dict = field(default_factory=dict)
+
+
+def parse_windows_inventory(output: str) -> WindowsInventory:
+    from app.threat_intel.msrc import installed_build, product_name
+    try:
+        info = json.loads(output.strip() or "{}")
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Unexpected WinRM output: {output[:200]!r}") from exc
+    return WindowsInventory(product=product_name(info), build=installed_build(info), raw=info)
+
+
+def collect_windows_inventory(asset: Asset, vault: ZoneVaultClient) -> WindowsInventory:
+    """WinRM over HTTPS (5986) with a read-only account; the host certificate is validated."""
     if asset.role not in AUTH_ELIGIBLE_ROLES:
         raise ReadOnlyScopeError(f"Asset role {asset.role} is not eligible for credentialed scanning.")
-    creds = vault.get_readonly_credential(zone=zone, protocol="winrm")
+    from app.config import settings
+    creds = vault.get_readonly_credential(zone=ROLE_TO_ZONE[asset.role], protocol="winrm")
+    kwargs = {"ca_trust_path": settings.winrm_ca_bundle} if settings.winrm_ca_bundle else {}
     session = winrm.Session(
         f"https://{asset.ip_address}:5986/wsman",
         auth=(creds["username"], creds["password"]),
         transport="ntlm",
         server_cert_validation="validate",
+        **kwargs,
     )
     res = session.run_ps(ALLOWED_WINRM_PS)
-    return res.std_out.decode("utf-8", errors="ignore")
+    if res.status_code != 0:
+        raise RuntimeError(f"WinRM inventory failed: {res.std_err.decode('utf-8', errors='ignore')[:300]}")
+    inv = parse_windows_inventory(res.std_out.decode("utf-8", errors="ignore"))
+    if not inv.product or not inv.build:
+        raise ValueError(f"Windows version not recognised: {inv.raw}")
+    return inv
 
 
 # PCI DSS v4.0.1 req. 11.3.1.2: internal scans must be authenticated, and only systems
