@@ -9,7 +9,7 @@ export const SEV_BG: Record<Severity, string> = {
 };
 
 export const SEV_TEXT: Record<Severity, string> = {
-  CRITICAL: "text-sev-critical",
+  CRITICAL: "text-sev-critical-text",
   HIGH: "text-sev-high",
   MEDIUM: "text-sev-medium",
   LOW: "text-sev-low",
@@ -35,7 +35,7 @@ export function SeverityTag({ severity }: { severity: Severity }) {
 export function Tag({ children, tone = "neutral", title }: { children: ReactNode; tone?: "neutral" | "kev" | "warn"; title?: string }) {
   const tones = {
     neutral: "border-line-strong text-ink-muted",
-    kev: "border-sev-critical/60 text-sev-critical",
+    kev: "border-sev-critical/70 text-sev-critical-text",
     warn: "border-sev-medium/60 text-sev-medium",
   };
   return (
@@ -75,7 +75,7 @@ export function Button({ children, onClick, variant = "default", disabled, type 
 }) {
   const variants = {
     default: "border border-line-strong bg-panel-2 text-ink hover:border-ink-faint hover:bg-[#1b232d]",
-    primary: "border border-accent bg-accent/90 text-white hover:bg-accent-strong",
+    primary: "border border-accent bg-accent-fill text-white hover:bg-accent-fill-hover",
     ghost: "border border-transparent text-ink-muted hover:text-ink hover:bg-panel-2",
   };
   return (
@@ -151,3 +151,9 @@ export function SortHeader<K extends string>({ label, k, sort, onSort, align = "
 }
 
 export const searchInput = "border border-line-strong bg-canvas px-3 py-1.5 text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none";
+
+/** One short device description: the likely device class, or the vendor when the class is unknown. */
+export function deviceLabel(vendor: string | null, deviceClass: string | null): { text: string; title: string } {
+  const known = deviceClass && deviceClass !== "Unknown" ? deviceClass : null;
+  return { text: known ?? vendor ?? "Unknown", title: [vendor, deviceClass].filter(Boolean).join(" · ") };
+}
