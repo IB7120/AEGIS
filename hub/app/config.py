@@ -5,6 +5,9 @@ from typing import List
 
 class Settings(BaseSettings):
     database_url: str
+    db_pool_size: int = 5
+    db_max_overflow: int = 5
+    db_pool_timeout: int = 15
     redis_url: str
     vault_addr: str = "https://vault.internal.retail.local:8200"
     vault_token: str = ""

@@ -7,11 +7,12 @@ import logging
 import re
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 import httpx
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.alerts.engine import calculate_composite_risk_score, determine_dispatch_tier, vendor_severity
 from app.config import settings
@@ -157,29 +158,64 @@ def _to_range(a: Advisory) -> AdvisoryRange:
     )
 
 
-def match_asset(db: Session, asset: Asset) -> list[Match]:
+class AdvisoryCache:
+    """Advisory ranges for one evaluate cycle, read once & grouped by package.
+
+    Without it, each Ubuntu host re-read the same rows: the scan benchmark's 145 hosts
+    pulled 14,700 rows apiece from Postgres. Hosts on one release also share most
+    package versions, so the range check for (scope, package, version) runs once.
+    """
+
+    def __init__(self, db: Session):
+        self.db = db
+        self._scopes: dict[tuple, dict[str, list[AdvisoryRange]]] = {}
+        self._hits: dict[tuple, list[Match]] = {}
+
+    def _load(self, key: tuple, where) -> dict[str, list[AdvisoryRange]]:
+        scope = self._scopes.get(key)
+        if scope is None:
+            scope = defaultdict(list)
+            for row in self.db.scalars(select(Advisory).where(*where)):
+                scope[row.package].append(_to_range(row))
+            self._scopes[key] = scope = dict(scope)
+        return scope
+
+    def match_packages(self, key: tuple, where, installed: dict[str, str]) -> list[Match]:
+        scope = self._load(key, where)
+        out: list[Match] = []
+        for package, version in installed.items():
+            ranges = scope.get(package)
+            if not ranges:
+                continue
+            hit_key = (key, package, version)
+            hits = self._hits.get(hit_key)
+            if hits is None:
+                hits = self._hits[hit_key] = match_packages({package: version}, ranges)
+            out.extend(hits)
+        return out
+
+    def cpe_ranges(self, product_keys: set[str]) -> list[AdvisoryRange]:
+        scope = self._load(("nvd",), (Advisory.source == "nvd",))
+        return [r for k in product_keys for r in scope.get(k, ())]
+
+
+def match_asset(db: Session, asset: Asset, cache: Optional[AdvisoryCache] = None) -> list[Match]:
+    cache = cache or AdvisoryCache(db)
     matches: list[Match] = []
     if asset.os_release == WINDOWS:
         installed = asset.installed_packages or {}
         if installed:
-            rows = db.scalars(select(Advisory).where(
-                Advisory.source == "msrc", Advisory.package.in_(list(installed)))).all()
-            matches += match_packages(installed, (_to_range(r) for r in rows))
+            matches += cache.match_packages(("msrc",), (Advisory.source == "msrc",), installed)
     elif asset.os_release:
         _, prefixes = osv.ecosystem_prefixes(asset.os_release)
         installed = asset.source_packages if asset.package_scheme == "deb" else asset.installed_packages
         installed = installed or {}
         if prefixes and installed:
-            rows = db.scalars(select(Advisory).where(
-                Advisory.source == "osv", _ecosystem_scope(prefixes), Advisory.package.in_(list(installed))
-            )).all()
-            matches += match_packages(installed, (_to_range(r) for r in rows))
+            matches += cache.match_packages(("osv", asset.os_release),
+                                            (Advisory.source == "osv", _ecosystem_scope(prefixes)), installed)
     product_keys = {p.product_key for p in (parse_cpe(c) for c in asset.cpes or []) if p}
     if product_keys:
-        rows = db.scalars(select(Advisory).where(
-            Advisory.source == "nvd", Advisory.package.in_(product_keys)
-        )).all()
-        matches += match_cpes(asset.cpes or [], (_to_range(r) for r in rows))
+        matches += match_cpes(asset.cpes or [], cache.cpe_ranges(product_keys))
     return dedupe(matches)
 
 
@@ -190,6 +226,7 @@ def record_findings(db: Session, asset: Asset, matches: list[Match]) -> tuple[in
     current = {(m.cve_id, m.package_or_cpe): m for m in matches}
     existing = {(f.cve_id, f.package_or_cpe): f for f in
                 db.scalars(select(Finding).where(Finding.asset_id == asset.id)).all()}
+    seen_ids: list[int] = []
     for key, m in current.items():
         f = existing.get(key)
         if f is None:
@@ -198,17 +235,29 @@ def record_findings(db: Session, asset: Asset, matches: list[Match]) -> tuple[in
                            fixed_version=m.fixed_version, patch_available=m.patch_available,
                            distro_priority=m.priority, cvss_score=m.cvss, first_seen=now, last_seen=now))
         else:
-            f.installed_version, f.fixed_version = m.installed_version, m.fixed_version
-            f.patch_available, f.last_seen = m.patch_available, now
-            f.distro_priority, f.cvss_score = m.priority, m.cvss
+            # Only touch rows that changed. Writing every field back made the second
+            # benchmark cycle issue 639,000 UPDATEs when nothing had moved.
+            fresh = (m.installed_version, m.fixed_version, m.patch_available, m.priority, m.cvss)
+            if fresh != (f.installed_version, f.fixed_version, f.patch_available, f.distro_priority, f.cvss_score):
+                (f.installed_version, f.fixed_version, f.patch_available,
+                 f.distro_priority, f.cvss_score) = fresh
             if f.status == FindingStatus.RESOLVED:
                 f.status, f.resolved_at = FindingStatus.OPEN, None
+            seen_ids.append(f.id)
     resolved = 0
     for key, f in existing.items():
         if key not in current and f.status == FindingStatus.OPEN:
             f.status, f.resolved_at = FindingStatus.RESOLVED, now
             resolved += 1
     db.flush()
+    if seen_ids:
+        # One statement for "still there" instead of one UPDATE per finding
+        db.execute(update(Finding).where(Finding.asset_id == asset.id, Finding.id.in_(seen_ids))
+                   .values(last_seen=now).execution_options(synchronize_session=False))
+        for key in current:
+            f = existing.get(key)
+            if f is not None:
+                set_committed_value(f, "last_seen", now)
     return len(current), resolved
 
 
@@ -264,18 +313,29 @@ def rebuild_alerts(db: Session) -> list[tuple[FleetAlert, str]]:
     one, a severity increase, or a CVE newly added to CISA KEV. Unchanged alerts
     produce nothing, so a nightly rescan doesn't re-page anyone.
     """
-    rows = db.execute(
-        select(Finding, Asset).join(Asset, Asset.id == Finding.asset_id)
-        .where(Finding.status == FindingStatus.OPEN)
-    ).all()
     intel = {r.cve_id: r for r in db.scalars(select(CveIntel)).all()}
-    advisory_ids = {f.advisory_id for f, _ in rows if f.advisory_id}
+    # Plain columns, & only findings that can alert. Loading every open finding as an
+    # ORM object (639,000 in the 145-host benchmark) ran the worker out of memory.
+    threshold = PRIORITY_RANK.get(settings.alert_unfixed_min_priority, 3)
+    alerting_priorities = [p for p, rank in PRIORITY_RANK.items() if rank >= threshold]
+    kev_ids = [cve for cve, ci in intel.items() if ci.in_kev]
+    rows = db.execute(
+        select(Finding.cve_id, Finding.advisory_id, Finding.package_or_cpe, Finding.patch_available,
+               Finding.distro_priority, Finding.cvss_score,
+               Asset.id.label("asset_id"), Asset.site_id, Asset.role, Asset.internet_exposed, Asset.criticality)
+        .join(Asset, Asset.id == Finding.asset_id)
+        .where(Finding.status == FindingStatus.OPEN,
+               or_(Finding.patch_available.is_(True), Finding.cve_id.in_(kev_ids),
+                   func.lower(Finding.distro_priority).in_(alerting_priorities)))
+    ).all()
+    advisory_ids = {f.advisory_id for f in rows if f.advisory_id}
     summaries = {aid: summary for aid, summary in db.execute(
         select(Advisory.advisory_id, Advisory.summary).where(Advisory.advisory_id.in_(advisory_ids))
     ).all()} if advisory_ids else {}
 
     groups: dict[str, dict] = {}
-    for finding, asset in rows:
+    for finding in rows:
+        asset = finding
         ci = intel.get(finding.cve_id)
         if not alert_worthy(finding, ci):
             continue
@@ -290,7 +350,7 @@ def rebuild_alerts(db: Session) -> list[tuple[FleetAlert, str]]:
             bool(ci and ci.in_kev), ci.epss if ci else 0.0, bool(asset.internet_exposed), asset.criticality or 5,
             vendor_severity=vendor_severity(finding.distro_priority, finding.cvss_score))
         g["sites"].add(asset.site_id)
-        g["assets"].add(asset.id)
+        g["assets"].add(asset.asset_id)
         g["patch"] = g["patch"] and bool(finding.patch_available)
         if score > g["score"]:
             g["score"] = score
@@ -410,8 +470,25 @@ def scan_asset(db: Session, asset: Asset, vault=None, nmap_runner=None, inventor
     return asset.last_scan_error
 
 
-def evaluate_asset(db: Session, asset: Asset) -> tuple[int, int]:
-    return record_findings(db, asset, match_asset(db, asset))
+def evaluate_asset(db: Session, asset: Asset, cache: Optional[AdvisoryCache] = None) -> tuple[int, int]:
+    return record_findings(db, asset, match_asset(db, asset, cache))
+
+
+def evaluate_fleet(db: Session, checkpoint: Optional[Callable[[], None]] = None) -> int:
+    """Match every asset against one shared AdvisoryCache. Returns the open finding count.
+
+    checkpoint runs after each asset. The Celery task passes commit + expunge_all, so
+    the session never holds the whole fleet's findings at once: at 145 Ubuntu hosts
+    that was 639,000 Finding objects & the process was killed for lack of memory.
+    """
+    cache = AdvisoryCache(db)
+    total = 0
+    for asset_id in db.scalars(select(Asset.id).order_by(Asset.id)).all():
+        asset = db.get(Asset, asset_id)
+        total += evaluate_asset(db, asset, cache)[0]
+        if checkpoint:
+            checkpoint()
+    return total
 
 
 def scannable_assets(db: Session) -> list[Asset]:
