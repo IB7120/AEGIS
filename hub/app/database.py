@@ -83,6 +83,8 @@ class FleetAlert(Base):
     dedup_key = Column(String(255), unique=True, index=True, nullable=False)
     cve_id = Column(String(32), index=True, nullable=True)
     title = Column(String(255), nullable=False)
+    headline = Column(String(255), nullable=True)   # "openssl: TLS handshake memory corruption"
+    packages = Column(JSON, default=list)           # affected packages, products or Windows versions
     generic_asset_role = Column(String(128), nullable=False)
     affected_site_ids = Column(JSON, default=list)
     affected_asset_ids = Column(JSON, default=list)

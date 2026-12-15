@@ -8,6 +8,7 @@ SEVERITY_ORDER = ["LOW", "MEDIUM", "HIGH", "CRITICAL"]
 # The vendor's own rating sets a floor one step below it. KEV, EPSS & exposure still
 # decide whether something reaches CRITICAL and pages someone at 2am.
 VENDOR_FLOOR = {"critical": "HIGH", "high": "MEDIUM"}
+TIER_MIN_SCORE = {"CRITICAL": 80.0, "HIGH": 60.0, "MEDIUM": 35.0, "LOW": 0.0}
 
 
 def vendor_severity(distro_priority: Optional[str], cvss: Optional[float]) -> Optional[str]:
@@ -56,6 +57,9 @@ def calculate_composite_risk_score(
     floor = VENDOR_FLOOR.get((vendor_severity or "").lower())
     if floor and SEVERITY_ORDER.index(floor) > SEVERITY_ORDER.index(severity):
         severity = floor
+        # Lift the number to the tier's lower bound too, so sorting by score
+        # never puts a HIGH below a MEDIUM
+        score = max(score, TIER_MIN_SCORE[floor])
     return score, severity
 
 

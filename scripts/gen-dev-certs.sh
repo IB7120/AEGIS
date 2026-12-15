@@ -3,6 +3,9 @@
 # For production, issue hub.crt from your organisation's internal CA instead and
 # copy that CA's certificate to certs/ca.crt on the hub and on every store agent.
 set -eu
+# Git Bash on Windows rewrites arguments that start with "/" into Windows paths, which turns
+# the certificate subject "/CN=..." into "C:/Program Files/Git/CN=...". Switch that off.
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
 HUB_DNS="${1:-hub.internal.retail.local}"
 mkdir -p certs && cd certs
 [ -f ca.key ] || openssl req -x509 -newkey rsa:3072 -nodes -days 825 \

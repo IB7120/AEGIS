@@ -13,7 +13,9 @@ export interface PendingAsset {
   ip: string;
   mac: string;
   hostname: string;
-  vlan: number;
+  vlan: number | null;
+  vendor: string;
+  deviceClass: string;
   status: ApprovalStatus;
 }
 
@@ -24,6 +26,7 @@ export interface FleetAlertItem {
   id: number;
   cveId: string;
   title: string;
+  headline: string;
   severity: Severity;
   compositeScore: number;
   inCisaKev: boolean;

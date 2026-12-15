@@ -203,3 +203,15 @@ def test_vendor_severity_floor():
     # A floor never lowers a severity, and only KEV/score reach CRITICAL
     assert calculate_composite_risk_score(True, 0.0, False, 5, "low")[1] == "CRITICAL"
     assert calculate_composite_risk_score(False, 0.0, False, 15, "critical")[1] != "CRITICAL"
+
+
+def test_alert_headline_from_real_feed_text():
+    h = pipeline.alert_headline(
+        ["openssl"], "Issue summary: Processing a maliciously formatted PKCS12 file may lead OpenSSL to "
+                     "crash leading to a potential Denial of Service attack. Impact summary: ...", "CVE-2024-0727")
+    assert h.startswith("openssl: Processing a maliciously formatted PKCS12 file") and len(h) <= 125
+    assert pipeline.alert_headline(["windows 10 version 22h2 for x64-based systems"],
+                                   "Windows NTFS Elevation of Privilege Vulnerability (fixed by KB5131096)",
+                                   "CVE-2026-100223") == "Windows NTFS Elevation of Privilege Vulnerability (fixed by KB5131096)"
+    assert pipeline.alert_headline(["openbsd:openssh"], "", "CVE-2024-6387") == \
+        "openssh: known vulnerability CVE-2024-6387"

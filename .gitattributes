@@ -1,0 +1,8 @@
+# Shell scripts, nginx config & Dockerfiles run inside Linux containers or Git Bash.
+# Git for Windows converts text files to CRLF on checkout by default, and a CRLF
+# shell script fails with "$'\r': command not found". Force LF for these.
+*.sh          text eol=lf
+*.conf        text eol=lf
+Dockerfile    text eol=lf
+*.yml         text eol=lf
+.env.example  text eol=lf

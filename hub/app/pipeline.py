@@ -4,6 +4,7 @@ Every function takes a SQLAlchemy session and commits nothing itself, so tests
 can run the whole chain inside one transaction.
 """
 import logging
+import re
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Iterable, Optional
@@ -230,6 +231,32 @@ def alert_worthy(finding: Finding, intel: Optional[CveIntel]) -> bool:
     return PRIORITY_RANK.get((finding.distro_priority or "").lower(), -1) >= threshold
 
 
+def _first_sentence(text: str, limit: int = 110) -> str:
+    text = re.sub(r"\s+", " ", text or "").strip()
+    text = re.sub(r"^(Issue summary|Summary|Description):\s*", "", text, flags=re.I)
+    text = re.split(r"(?<=[.!?])\s", text, maxsplit=1)[0].rstrip(".")
+    if len(text) > limit:
+        text = text[:limit].rsplit(" ", 1)[0] + "..."
+    return text
+
+
+def _package_label(package: str) -> str:
+    """openssl stays openssl; NVD "openbsd:openssh" becomes openssh; Windows versions are dropped
+    because the MSRC title already names the component."""
+    if package.startswith("windows "):
+        return ""
+    return package.split(":")[-1]
+
+
+def alert_headline(packages: Iterable[str], summary: str, cve_id: str) -> str:
+    labels = sorted({l for l in (_package_label(p) for p in packages) if l})
+    sentence = _first_sentence(summary)
+    if not sentence or sentence.upper().startswith(("CVE-", "UBUNTU-CVE")):
+        sentence = f"known vulnerability {cve_id}"
+    prefix = ", ".join(labels[:2]) + (f" +{len(labels) - 2}" if len(labels) > 2 else "")
+    return (f"{prefix}: {sentence}" if prefix else sentence)[:255]
+
+
 def rebuild_alerts(db: Session) -> list[tuple[FleetAlert, str]]:
     """Recompute every fleet alert from open findings.
 
@@ -242,6 +269,10 @@ def rebuild_alerts(db: Session) -> list[tuple[FleetAlert, str]]:
         .where(Finding.status == FindingStatus.OPEN)
     ).all()
     intel = {r.cve_id: r for r in db.scalars(select(CveIntel)).all()}
+    advisory_ids = {f.advisory_id for f, _ in rows if f.advisory_id}
+    summaries = {aid: summary for aid, summary in db.execute(
+        select(Advisory.advisory_id, Advisory.summary).where(Advisory.advisory_id.in_(advisory_ids))
+    ).all()} if advisory_ids else {}
 
     groups: dict[str, dict] = {}
     for finding, asset in rows:
@@ -251,7 +282,10 @@ def rebuild_alerts(db: Session) -> list[tuple[FleetAlert, str]]:
         role = asset.role.value if asset.role else "Unclassified Device"
         key = f"{finding.cve_id}::{role}"
         g = groups.setdefault(key, {"cve": finding.cve_id, "role": role, "sites": set(), "assets": set(),
-                                    "score": 0.0, "severity": "LOW", "patch": True})
+                                    "score": 0.0, "severity": "LOW", "patch": True,
+                                    "packages": set(), "summary": ""})
+        g["packages"].add(finding.package_or_cpe)
+        g["summary"] = g["summary"] or summaries.get(finding.advisory_id, "")
         score, severity = calculate_composite_risk_score(
             bool(ci and ci.in_kev), ci.epss if ci else 0.0, bool(asset.internet_exposed), asset.criticality or 5,
             vendor_severity=vendor_severity(finding.distro_priority, finding.cvss_score))
@@ -288,6 +322,8 @@ def rebuild_alerts(db: Session) -> list[tuple[FleetAlert, str]]:
             elif in_kev and not alert.in_kev:
                 reason = "added to CISA KEV"
         alert.title = title
+        alert.headline = alert_headline(g["packages"], g["summary"], g["cve"])
+        alert.packages = sorted(g["packages"])
         alert.affected_site_ids = sorted(g["sites"])
         alert.affected_asset_ids = sorted(g["assets"])
         alert.composite_risk_score = g["score"]
