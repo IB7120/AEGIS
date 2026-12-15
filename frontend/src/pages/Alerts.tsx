@@ -87,7 +87,7 @@ function GroupDetail({ group, onStatus }: { group: AlertGroup; onStatus: (id: nu
       <div>
         <h3 className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Alerts in this group</h3>
         <div className="overflow-x-auto border border-line">
-          <table className="w-full text-xs">
+          <table className="w-full whitespace-nowrap text-xs">
             <thead className="border-b border-line bg-panel">
               <tr><th className={th}>Scope</th><th className={th}>Tier</th><th className={`${th} text-right`}>Score</th><th className={th}>Status</th><th className={th}><span className="sr-only">Actions</span></th></tr>
             </thead>
@@ -140,7 +140,7 @@ function GroupDetail({ group, onStatus }: { group: AlertGroup; onStatus: (id: nu
           <p className="text-xs text-ink-faint">No open findings recorded for this advisory.</p>
         ) : (
           <div className="overflow-x-auto border border-line">
-            <table className="w-full text-xs">
+            <table className="w-full whitespace-nowrap text-xs">
               <thead className="border-b border-line bg-panel">
                 <tr><th className={th}>Site</th><th className={th}>Host</th><th className={th}>IP address</th><th className={th}>Package</th><th className={th}>Installed</th><th className={th}>Fixed in</th></tr>
               </thead>

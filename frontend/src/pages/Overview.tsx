@@ -2,6 +2,7 @@ import { SEVERITIES, type Severity } from "../api";
 import type { Fleet } from "../fleet";
 import { href, hrefQ } from "../router";
 import { groupAlerts } from "../alertGroups";
+import { STALE_MS } from "./Sites";
 import { EmptyState, PageHeader, Panel, SEV_BG, SEV_LABEL, SEV_TEXT, SeverityTag, Stat, Tag, td, th } from "../components/ui";
 
 /** One stacked bar of open alerts by tier, with a legend that carries the counts. */
@@ -34,6 +35,7 @@ export default function Overview({ fleet }: { fleet: Fleet }) {
   const noPatch = alerts.filter((a) => a.patch_available === false).length;
   const totalAssets = sites.reduce((n, s) => n + s.assets, 0);
   const sitesWithFindings = sites.filter((s) => s.open_findings > 0).length;
+  const silent = sites.filter((s) => !s.last_seen || Date.now() - new Date(s.last_seen).getTime() > STALE_MS).length;
   const worstSites = [...sites].sort((a, b) => b.open_findings - a.open_findings || b.pending - a.pending).slice(0, 8);
   const maxFindings = Math.max(1, ...worstSites.map((s) => s.open_findings));
   const groups = groupAlerts(alerts);
@@ -52,7 +54,7 @@ export default function Overview({ fleet }: { fleet: Fleet }) {
           to={hrefQ(["alerts"], { nopatch: "1" })} />
         <Stat label="Pending approval" value={pending.length} accent={pending.length ? SEV_TEXT.MEDIUM : undefined} note="Default-deny queue"
           to={href("approvals")} />
-        <Stat label="Sites with findings" value={`${sitesWithFindings}/${sites.length}`} note="Open findings > 0" to={href("sites")} />
+        <Stat label="Sites with findings" value={`${sitesWithFindings}/${sites.length}`} note={silent ? <span className="text-sev-high">{silent} silent for 24 h+</span> : "All agents reporting"} to={href("sites")} />
       </div>
 
       <Panel title="Open alerts by tier" className="mt-4">

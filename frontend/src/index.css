@@ -12,12 +12,15 @@
   --color-line-strong: #323c49;
   --color-ink: #d8dee6;
   --color-ink-muted: #8a96a6;
-  --color-ink-faint: #5f6b7a;
+  --color-ink-faint: #7a8695; /* 4.7:1 or better on every surface */
   --color-accent: #4a7fb5;
   --color-accent-strong: #5b90c6;
+  --color-accent-fill: #3a6898; /* white text 5.8:1 */
+  --color-accent-fill-hover: #335d88;
 
   /* Status palette (dataviz reference): always shown with a text label */
   --color-sev-critical: #dc3c3d;
+  --color-sev-critical-text: #e86a6a; /* the critical red lifted to 5.8:1 for small text */
   --color-sev-high: #f18a59;
   --color-sev-medium: #fbb315;
   --color-sev-low: #7b8794;
@@ -34,3 +37,8 @@ body { background: var(--color-canvas); color: var(--color-ink); }
 .react-flow__controls button { background: var(--color-panel-2); border-color: var(--color-line); fill: var(--color-ink-muted); }
 .react-flow__attribution { display: none; }
 .react-flow__handle { opacity: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+#main:focus, #main:focus-visible { outline: none; }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useFleet } from "./fleet";
 import { href, useRoute } from "./router";
 import { Button } from "./components/ui";
@@ -54,12 +54,26 @@ function LoginForm({ onLogin }: { onLogin: (username: string) => void }) {
               onChange={(e) => setPassword(e.target.value)} />
           </label>
           {error && <p role="alert" className="border-l-2 border-sev-critical bg-sev-critical/10 px-3 py-2 text-sm text-ink">{error}</p>}
-          <button disabled={busy} className="w-full border border-accent bg-accent/90 py-2 text-sm font-semibold text-white hover:bg-accent-strong disabled:opacity-50">
+          <button disabled={busy} className="w-full border border-accent bg-accent-fill py-2 text-sm font-semibold text-white hover:bg-accent-fill-hover disabled:opacity-50">
             {busy ? "Signing in…" : "Sign in"}
           </button>
         </div>
         <div className="border-t border-line px-6 py-3 text-[11px] text-ink-faint">Authorised administrators only. Sign-ins are recorded in the audit log.</div>
       </form>
+    </div>
+  );
+}
+
+function LoadingPage() {
+  // Grey blocks the shape of a page, so the layout doesn't jump when data lands
+  return (
+    <div aria-busy="true" aria-label="Loading fleet data" className="animate-pulse">
+      <div className="mb-5 h-14 border-b border-line"><div className="h-6 w-56 bg-panel-2" /></div>
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        {Array.from({ length: 6 }, (_, i) => <div key={i} className="h-24 border border-line bg-panel" />)}
+      </div>
+      <div className="mt-4 h-24 border border-line bg-panel" />
+      <div className="mt-4 h-72 border border-line bg-panel" />
     </div>
   );
 }
@@ -102,13 +116,38 @@ function NavGroup({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+const TITLES: Record<string, string> = {
+  overview: "Fleet overview",
+  alerts: "Fleet alerts",
+  sites: "Sites",
+  topology: "Site topology",
+  assets: "Asset inventory",
+  approvals: "Approval queue",
+};
+
 function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const fleet = useFleet(onLogout);
   const { path, hash } = useRoute();
   const page = path[0];
   const [navOpen, setNavOpen] = useState(false);
+  const mainRef = useRef<HTMLElement>(null);
+  const firstRender = useRef(true);
 
-  useEffect(() => setNavOpen(false), [page]);
+  // On every page change: close the phone drawer, name the tab, & move focus to the
+  // page so a screen reader announces the new page instead of staying on the link
+  useEffect(() => {
+    setNavOpen(false);
+    document.title = `${TITLES[page] ?? (page === "sites" && path[1] ? path[1] : "AEGIS")} · AEGIS`;
+    if (firstRender.current) firstRender.current = false;
+    else mainRef.current?.focus({ preventScroll: true });
+  }, [page, path]);
+
+  useEffect(() => {
+    if (!navOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setNavOpen(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [navOpen]);
 
   const handleLogout = useCallback(async () => {
     await fetch("/api/v1/auth/logout", { method: "POST" });
@@ -140,7 +179,11 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
 
   return (
     <div className="flex min-h-full bg-canvas text-ink">
-      <aside className={`fixed inset-y-0 left-0 z-30 flex w-60 flex-col border-r border-line bg-panel transition-transform lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
+      <a href="#main" onClick={(e) => { e.preventDefault(); mainRef.current?.focus(); }}
+        className="sr-only z-50 bg-accent-fill px-3 py-2 text-sm text-white focus:not-sr-only focus:fixed focus:left-2 focus:top-2">
+        Skip to content
+      </a>
+      <aside id="sidebar" aria-label="Sidebar" className={`fixed inset-y-0 left-0 z-30 flex w-60 flex-col border-r border-line bg-panel transition-transform lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
         navOpen ? "translate-x-0" : "-translate-x-full"}`}>
         <div className="border-b border-line px-4 py-4">
           <div className="text-base font-semibold tracking-[0.2em]">AEGIS</div>
@@ -150,7 +193,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
           <NavGroup title="Monitor">
             <NavItem to="overview" label="Overview" active={page === "overview"} />
             <NavItem to="alerts" label="Fleet alerts" active={page === "alerts"} count={fleet.alerts.length}
-              countTone={critical ? "border-sev-critical/70 text-sev-critical" : undefined} />
+              countTone={critical ? "border-sev-critical/70 text-sev-critical-text" : undefined} />
             <NavItem to="sites" label="Sites" active={page === "sites"} count={fleet.sites.length} />
             <NavItem to="topology" label="Site topology" active={page === "topology"} />
           </NavGroup>
@@ -176,8 +219,8 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-10 flex h-12 items-center justify-between gap-3 border-b border-line bg-canvas/95 px-4 backdrop-blur lg:px-6">
           <button className="border border-line-strong px-2 py-1 text-xs text-ink-muted lg:hidden" onClick={() => setNavOpen(true)}
-            aria-label="Open navigation">Menu</button>
-          <div className="hidden text-xs text-ink-faint sm:block" aria-live="polite">
+            aria-label="Open navigation" aria-expanded={navOpen} aria-controls="sidebar">Menu</button>
+          <div className="hidden text-xs text-ink-faint sm:block">
             {fleet.error ? (
               <span className="text-sev-high">Hub unreachable: {fleet.error}</span>
             ) : fleet.lastLoaded ? (
@@ -192,7 +235,15 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
             <Button onClick={handleLogout}>Sign out</Button>
           </div>
         </header>
-        <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-6 lg:px-8">{content}</main>
+        <main id="main" ref={mainRef} tabIndex={-1} className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-6 focus:outline-none lg:px-8">
+          {fleet.error && (
+            <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-2 border-l-2 border-sev-high bg-sev-high/10 px-3 py-2 text-sm">
+              <span>The hub didn't answer the last refresh ({fleet.error}). Figures below are from {fleet.lastLoaded ? fleet.lastLoaded.toLocaleTimeString() : "no successful load yet"}.</span>
+              <Button onClick={fleet.refresh}>Try again</Button>
+            </div>
+          )}
+          {!fleet.loaded ? <LoadingPage /> : content}
+        </main>
       </div>
     </div>
   );
