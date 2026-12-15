@@ -20,6 +20,8 @@ The script does four things:
 
 Open https://localhost:3000 and sign in. The browser warns about the certificate until you trust `certs/ca.crt`. `--demo` loads 4 sample sites (all IDs start with `DEMO-`) so the dashboard has data before the first real scan. Remove them with `docker compose exec hub-api python -m app.manage clear-demo`.
 
+**On Windows**, run the script from Git Bash with Docker Desktop running. `.gitattributes` keeps the scripts in Linux line endings. If you cloned before that file existed, refresh your checkout once with `git rm -r -q --cached . && git reset -q --hard`.
+
 Re-running `setup.sh` is safe. It keeps `.env`, the certificates & existing admins.
 
 ## What runs where

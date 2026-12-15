@@ -18,6 +18,7 @@ from app.database import (
 from app.gatekeeper.classifier import (
     AUTH_ELIGIBLE_ROLES, ClassificationResult, classify_discovered_asset, is_laa_randomized_mac,
 )
+from app.gatekeeper.profile import profile
 from app.scanner.auth_readonly import generate_pci_exception_log_csv
 
 app = FastAPI(title="AEGIS Retail Security Hub API", version="1.1.0")
@@ -55,6 +56,10 @@ class AssetOut(BaseModel):
     vlan_id: Optional[int]
     role: AssetRole
     status: ApprovalStatus
+    vendor: Optional[str] = None
+    device_class: Optional[str] = None
+    dhcp_fingerprint: Optional[str] = None
+    mdns_services: Optional[List[str]] = None
 
     model_config = {"from_attributes": True}
 
@@ -227,7 +232,14 @@ def list_assets(
     query = select(Asset).order_by(Asset.site_id, Asset.ip_address)
     if status is not None:
         query = query.where(Asset.status == status)
-    return db.scalars(query).all()
+    out = []
+    for asset in db.scalars(query).all():
+        item = AssetOut.model_validate(asset)
+        # Vendor & likely device class help an admin decide before approving
+        info = profile(asset)
+        item.vendor, item.device_class = info["vendor"], info["device_class"]
+        out.append(item)
+    return out
 
 
 @app.post("/api/v1/gatekeeper/bulk-approve")
@@ -261,6 +273,8 @@ class AlertOut(BaseModel):
     id: int
     cve_id: Optional[str]
     title: str
+    headline: Optional[str] = None
+    packages: List[str] = []
     severity: str
     composite_risk_score: float
     in_cisa_kev: bool

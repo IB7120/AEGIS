@@ -21,15 +21,15 @@ SITES = ["DEMO-HO", "DEMO-STORE-001", "DEMO-STORE-002", "DEMO-STORE-003"]
 # (advisory id, source package, fixed version or None, Ubuntu priority, summary)
 ADVISORIES = [
     ("DEMO-2026-0001", "openssl", "3.0.2-0ubuntu1.20", "high",
-     "Demo: TLS handshake memory corruption in libssl"),
+     "TLS handshake memory corruption in libssl"),
     ("DEMO-2026-0002", "sudo", "1.9.9-1ubuntu2.6", "medium",
-     "Demo: privilege escalation through a crafted sudoers alias"),
+     "Privilege escalation through a crafted sudoers alias"),
     ("DEMO-2026-0003", "openssh", "1:8.9p1-3ubuntu0.14", "high",
-     "Demo: pre-auth race condition in sshd signal handling"),
+     "Pre-auth race condition in sshd signal handling"),
     ("DEMO-2026-0004", "glibc", None, "low",
-     "Demo: unfixed low-priority issue (recorded, not alerted)"),
+     "Unfixed low-priority issue (recorded, not alerted)"),
     ("DEMO-2026-0005", "glibc", None, "critical",
-     "Demo: unfixed critical issue (alerts even without a fix)"),
+     "Unfixed critical issue in the dynamic loader (alerts even without a fix)"),
 ]
 # Pretend intel: 0001 is in KEV with a high EPSS, 0003 has a moderate EPSS
 INTEL = {"DEMO-2026-0001": (True, 0.94), "DEMO-2026-0003": (False, 0.31)}
@@ -40,9 +40,23 @@ PATCHED = {"openssl": "3.0.2-0ubuntu1.20", "sudo": "1.9.9-1ubuntu2.6",
            "openssh": "1:8.9p1-3ubuntu0.14", "glibc": "2.35-0ubuntu3.8"}
 
 
-def _asset(site, n, role, status, ip, **kw) -> Asset:
-    return Asset(site_id=site, mac_address=f"02:de:00:00:{SITES.index(site):02x}:{n:02x}",
-                 ip_address=ip, role=role, status=status, **kw)
+# Real vendor prefixes (OUIs) so the approval queue shows real vendor names;
+# the last 3 bytes are made up
+OUI = {AssetRole.HEAD_OFFICE_SERVER: "F8:BC:12", AssetRole.POS_BOH: "B8:CA:3A", AssetRole.PRINTER: "00:07:4D"}
+
+# One device a store would actually need to decide on, per site
+PENDING = [
+    dict(mac="8C:85:90:4A:12:01", hostname="Stockroom-iPad", vlan_id=40,
+         dhcp_fingerprint="1,121,3,6,15,114,119,252", mdns_services=["_companion-link._tcp.local"]),
+    dict(mac="A4:60:11:2B:07:02", hostname="VX820-LANE3", vlan_id=20, dhcp_fingerprint="1,3,6,15,28,42"),
+    dict(mac="B8:27:EB:5C:33:03", hostname="signage-front-window", vlan_id=40,
+         dhcp_fingerprint="1,3,6,12,15,28,42", mdns_services=["_googlecast._tcp.local"]),
+]
+
+
+def _asset(site, n, role, status, ip, mac=None, **kw) -> Asset:
+    mac = mac or f"{OUI[role]}:{SITES.index(site):02X}:00:{n:02X}"
+    return Asset(site_id=site, mac_address=mac, ip_address=ip, role=role, status=status, **kw)
 
 
 def seed(db: Session) -> dict:
@@ -59,20 +73,20 @@ def seed(db: Session) -> dict:
     ubuntu = dict(os_release="ubuntu-22.04", package_scheme="deb", auth_scan_eligible=True)
     assets = [
         _asset("DEMO-HO", 1, AssetRole.HEAD_OFFICE_SERVER, ApprovalStatus.APPROVED, "10.0.1.10",
-               hostname="ho-app-01", criticality=15, internet_exposed=True, source_packages=OLD, **ubuntu),
+               hostname="ho-app-01", vlan_id=10, criticality=15, internet_exposed=True, source_packages=OLD, **ubuntu),
         _asset("DEMO-HO", 2, AssetRole.HEAD_OFFICE_SERVER, ApprovalStatus.APPROVED, "10.0.1.11",
-               hostname="ho-app-02", criticality=12, source_packages=PATCHED, **ubuntu),
+               hostname="ho-app-02", vlan_id=10, criticality=12, source_packages=PATCHED, **ubuntu),
     ]
     for i, site in enumerate(SITES[1:], start=1):
         packages = OLD if i != 3 else PATCHED
         assets += [
             _asset(site, 1, AssetRole.POS_BOH, ApprovalStatus.APPROVED, f"10.{i}.20.5",
-                   hostname=f"boh-{i:03d}", criticality=13, source_packages=packages, **ubuntu),
+                   hostname=f"boh-{i:03d}", vlan_id=20, criticality=13, source_packages=packages, **ubuntu),
             _asset(site, 2, AssetRole.PRINTER, ApprovalStatus.PASSIVE_ONLY, f"10.{i}.30.9",
-                   hostname=f"prn-{i:03d}", criticality=3,
+                   hostname=f"prn-{i:03d}", vlan_id=30, criticality=3,
                    auth_exception_reason="Printer firmware can't accept read-only credentials"),
             _asset(site, 3, AssetRole.UNKNOWN, ApprovalStatus.PENDING_APPROVAL, f"10.{i}.40.{20 + i}",
-                   dhcp_fingerprint="1,3,6,15,31,33,43,44,46,47,119,121,249,252"),
+                   **PENDING[i - 1]),
         ]
     db.add_all(assets)
     db.flush()
