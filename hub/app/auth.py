@@ -13,7 +13,7 @@ import hmac
 import json
 import secrets
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -110,5 +110,12 @@ def require_agent(
     ).one_or_none()
     if row is None or row.revoked:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid agent token")
-    row.last_used_at = datetime.now(timezone.utc)
+    # Every report from a store used to rewrite this one row, so a store's reports
+    # queued behind each other on its row lock. Once a minute is enough to see a dead agent.
+    now = datetime.now(timezone.utc)
+    last = row.last_used_at
+    if last is not None and last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    if last is None or now - last > timedelta(seconds=60):
+        row.last_used_at = now
     return row

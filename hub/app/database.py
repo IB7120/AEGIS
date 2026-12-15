@@ -1,5 +1,6 @@
 import enum
 from datetime import datetime, timezone
+import threading
 from functools import lru_cache
 from typing import Iterator, Optional
 
@@ -190,17 +191,45 @@ class AdminUser(Base):
     created_at = Column(DateTime(timezone=True), default=_utcnow)
 
 
+_engine_lock = threading.Lock()
+
+
 @lru_cache(maxsize=1)
-def get_engine() -> Engine:
-    """Built on first use so importing the models never needs DATABASE_URL."""
+def _build_engine() -> Engine:
     from app.config import settings
 
-    return create_engine(settings.database_url, pool_pre_ping=True)
+    if settings.database_url.startswith("sqlite"):
+        return create_engine(settings.database_url, pool_pre_ping=True)
+    # Every API worker and every Celery process gets its own pool. With the defaults
+    # (4 API workers + 4 Celery processes + beat) at 5 + 5 each, the hub needs at most
+    # 90 connections, under Postgres's default limit of 100. SQLAlchemy's own default
+    # (5 + 10) needed 135 and failed with "too many clients" at 125 stores.
+    return create_engine(settings.database_url, pool_pre_ping=True,
+                         pool_size=settings.db_pool_size, max_overflow=settings.db_max_overflow,
+                         pool_timeout=settings.db_pool_timeout)
 
 
-@lru_cache(maxsize=1)
+def get_engine() -> Engine:
+    """Built on first use so importing the models never needs DATABASE_URL.
+
+    lru_cache alone isn't enough: it doesn't lock, so the first burst of requests
+    after a worker starts (40 threadpool threads at once) each built a separate
+    engine & pool. One worker held 44 Postgres connections in the 125-store load test.
+    """
+    with _engine_lock:
+        return _build_engine()
+
+
+_sessionmaker: Optional[sessionmaker] = None
+
+
 def get_sessionmaker() -> sessionmaker:
-    return sessionmaker(bind=get_engine(), expire_on_commit=False)
+    global _sessionmaker
+    if _sessionmaker is None:
+        with _engine_lock:
+            if _sessionmaker is None:
+                _sessionmaker = sessionmaker(bind=_build_engine(), expire_on_commit=False)
+    return _sessionmaker
 
 
 class AuditEvent(Base):

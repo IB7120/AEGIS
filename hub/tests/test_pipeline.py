@@ -215,3 +215,53 @@ def test_alert_headline_from_real_feed_text():
                                    "CVE-2026-100223") == "Windows NTFS Elevation of Privilege Vulnerability (fixed by KB5131096)"
     assert pipeline.alert_headline(["openbsd:openssh"], "", "CVE-2024-6387") == \
         "openssh: known vulnerability CVE-2024-6387"
+
+
+def test_fleet_evaluate_with_shared_cache_matches_per_asset(db):
+    """evaluate_fleet shares one AdvisoryCache & commits per asset; results must equal
+    the one-asset-at-a-time path, including a patched host on the same versions cache."""
+    _load_feeds(db)
+    hosts = [_server(db, site=f"STORE-00{i}", mac=f"00:11:22:33:44:0{i}") for i in range(1, 4)]
+    hosts[2].source_packages = {**hosts[2].source_packages, "openssl": "3.0.2-0ubuntu1.18"}
+    commits = []
+    open_total = pipeline.evaluate_fleet(db, checkpoint=lambda: commits.append(db.commit()))
+    assert len(commits) == 3
+    by_host = {h.id: {f.cve_id for f in db.scalars(select(Finding).where(Finding.asset_id == h.id))} for h in hosts}
+    assert "CVE-2026-1111" in by_host[hosts[0].id] and "CVE-2026-1111" not in by_host[hosts[2].id]
+    assert open_total == sum(len(v) for v in by_host.values())
+
+
+def test_rescan_refreshes_last_seen_without_rewriting_findings(db):
+    _load_feeds(db)
+    a = _server(db)
+    pipeline.evaluate_asset(db, a)
+    f = db.scalars(select(Finding).where(Finding.cve_id == "CVE-2026-1111")).one()
+    first = f.last_seen
+    pipeline.evaluate_asset(db, a)
+    db.expire_all()
+    f = db.scalars(select(Finding).where(Finding.cve_id == "CVE-2026-1111")).one()
+    assert f.last_seen >= first and f.status == FindingStatus.OPEN
+
+
+def test_engine_is_built_once_under_concurrent_first_use(monkeypatch):
+    """lru_cache doesn't lock: 40 threads hitting a cold worker built 40 pools."""
+    import threading
+    import time
+    from app import database
+
+    database._build_engine.cache_clear()
+    built = []
+    real = database.create_engine
+    monkeypatch.setattr(database, "create_engine", lambda *a, **k: built.append(1) or time.sleep(0.05) or real("sqlite://"))
+    barrier = threading.Barrier(16)
+
+    def hit():
+        barrier.wait()
+        database.get_engine()
+    threads = [threading.Thread(target=hit) for _ in range(16)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    database._build_engine.cache_clear()
+    assert len(built) == 1

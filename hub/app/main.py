@@ -170,14 +170,19 @@ def ingest_passive(
         if not verified or request.headers.get("x-agent-cert-cn") != obs.site_id:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Client certificate for this site_id required")
     mac = obs.mac_address.strip().upper().replace("-", ":")
+    # ARP and DHCP for a new device often arrive in the same millisecond. Insert-if-absent
+    # makes the second one a no-op instead of a unique-constraint 500, and the row lock
+    # below makes the two merges run one after the other so neither loses fields.
+    now = datetime.now(timezone.utc)
+    created = db.execute(
+        _insert_ignore(db, Asset).values(site_id=obs.site_id, mac_address=mac, ip_address=obs.ip_address,
+                                     status=ApprovalStatus.PENDING_APPROVAL, first_seen=now, last_seen=now)
+        .on_conflict_do_nothing(index_elements=["site_id", "mac_address"])
+    ).rowcount
     asset = db.scalars(
-        select(Asset).where(Asset.site_id == obs.site_id, Asset.mac_address == mac)
-    ).one_or_none()
-
-    is_new = asset is None
-    if is_new:
-        asset = Asset(site_id=obs.site_id, mac_address=mac, ip_address=obs.ip_address, status=None)
-        db.add(asset)
+        select(Asset).where(Asset.site_id == obs.site_id, Asset.mac_address == mac).with_for_update()
+    ).one()
+    is_new = created == 1
 
     # Merge what this observation adds; never overwrite known facts with blanks
     if obs.ip_address and obs.ip_address != UNKNOWN_IP:
@@ -206,6 +211,13 @@ def ingest_passive(
     if is_new and _is_rogue_candidate(db, asset):
         _queue_rogue_alert(asset)
     return {"asset_id": asset.id, "status": asset.status, "role": asset.role}
+
+
+def _insert_ignore(db: Session, model):
+    """INSERT ... ON CONFLICT for the database in use (Postgres in production, SQLite in tests)."""
+    from sqlalchemy.dialects import postgresql, sqlite
+    dialect = db.get_bind().dialect.name
+    return (postgresql.insert if dialect == "postgresql" else sqlite.insert)(model)
 
 
 def _is_rogue_candidate(db: Session, asset: Asset) -> bool:
