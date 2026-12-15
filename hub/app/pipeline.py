@@ -416,6 +416,18 @@ def _platform(asset: Asset) -> str:
     return "winrm" if 5986 in ports else "ssh"
 
 
+SHRINK_MIN_PREVIOUS = 50     # below this, a host can legitimately halve (a minimal container)
+SHRINK_MAX_DROP = 0.5
+
+
+def check_inventory_shrink(previous: int, new: int) -> None:
+    """A host that listed 1,400 packages last night & 300 tonight is far likelier to be
+    a cut-off read than a cleanup. Accepting it would auto-resolve its real findings,
+    so the scan fails & the previous inventory stays until someone looks."""
+    if previous >= SHRINK_MIN_PREVIOUS and new < previous * SHRINK_MAX_DROP:
+        raise ValueError(f"package list shrank from {previous} to {new}; kept the previous inventory")
+
+
 def scan_asset(db: Session, asset: Asset, vault=None, nmap_runner=None, inventory_runner=None,
                windows_runner=None, router_runner=None) -> Optional[str]:
     """Active + credentialed scan of one approved asset. Returns an error string or None.
@@ -457,6 +469,7 @@ def scan_asset(db: Session, asset: Asset, vault=None, nmap_runner=None, inventor
                 asset.installed_packages, asset.source_packages = {inv.product: inv.build}, {}
             else:
                 inv = inventory_runner(asset, vault)
+                check_inventory_shrink(len(asset.installed_packages or {}), len(inv.packages))
                 asset.os_release, asset.package_scheme = inv.os_release, inv.scheme
                 asset.os_family = inv.os_release or asset.os_family
                 asset.installed_packages, asset.source_packages = inv.packages, inv.source_packages

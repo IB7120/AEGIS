@@ -120,28 +120,65 @@ def _ssh_client(asset: Asset, creds: dict) -> paramiko.SSHClient:
     return client
 
 
-def _run(client: paramiko.SSHClient, key: str) -> str:
-    # Non-interactive exec_command of an allowlisted command only; no invoke_shell()
-    _, stdout, _ = client.exec_command(ALLOWED_SSH_COMMANDS[key], timeout=30)
-    return stdout.read().decode("utf-8", errors="ignore")
+MAX_COMMAND_OUTPUT = 32 * 1024 * 1024   # a full dpkg list is ~200 KB; anything near this is wrong
+
+
+def _run(client: paramiko.SSHClient, key: str) -> tuple[int, str]:
+    """Non-interactive exec_command of an allowlisted command only; no invoke_shell().
+
+    Returns (exit status, stdout). stderr is drained so a chatty command can't stall
+    the channel, & the exit status is checked by the caller, because a dropped
+    connection mid-read used to look like a short but valid package list.
+    """
+    _, stdout, stderr = client.exec_command(ALLOWED_SSH_COMMANDS[key], timeout=30)
+    out = stdout.read(MAX_COMMAND_OUTPUT + 1)
+    if len(out) > MAX_COMMAND_OUTPUT:
+        raise RuntimeError(f"{key}: output over {MAX_COMMAND_OUTPUT // (1024 * 1024)} MB, refusing to parse")
+    stderr.read(64 * 1024)
+    status = stdout.channel.recv_exit_status()
+    return status, out.decode("utf-8", errors="ignore")
+
+
+def inventory_from_outputs(os_text: tuple[int, str], dpkg: tuple[int, str],
+                           rpm: Optional[tuple[int, str]]) -> LinuxInventory:
+    """Turn the three command results into an inventory, or raise.
+
+    Raising matters: scan_asset keeps the previous inventory on an error, while an
+    empty or half-read inventory would auto-resolve every open finding on the host.
+    """
+    status, text = os_text
+    os_release = parse_os_release(text) if status == 0 else None
+    if not os_release:
+        raise ValueError("/etc/os-release is unreadable or has no ID/VERSION_ID")
+    status, out = dpkg
+    if status == 0 and out.strip():
+        binaries, sources = parse_dpkg_output(out)
+        if not binaries:
+            raise ValueError(f"dpkg-query output didn't parse: {out[:120]!r}")
+        return LinuxInventory(os_release, "deb", binaries, sources)
+    if status == 0 and not out.strip():
+        raise ValueError("dpkg-query ran but listed no packages")
+    if rpm is not None:
+        status, out = rpm
+        if status == 0 and out.strip():
+            packages = parse_rpm_output(out)
+            if not packages:
+                raise ValueError(f"rpm output didn't parse: {out[:120]!r}")
+            return LinuxInventory(os_release, "rpm", packages, {})
+    raise ValueError(f"No dpkg or rpm package list on {os_release}")
 
 
 def collect_linux_inventory(asset: Asset, vault: ZoneVaultClient) -> LinuxInventory:
-    """Read-only: runs exactly three allowlisted commands and nothing else."""
+    """Read-only: runs at most three allowlisted commands and nothing else."""
     if asset.role not in AUTH_ELIGIBLE_ROLES:
         raise ReadOnlyScopeError(f"Asset role {asset.role} is not eligible for credentialed scanning.")
     creds = vault.get_readonly_credential(zone=ROLE_TO_ZONE[asset.role], protocol="ssh")
     client = _ssh_client(asset, creds)
     try:
-        os_release = parse_os_release(_run(client, "os_release"))
-        dpkg_out = _run(client, "dpkg")
-        if dpkg_out.strip():
-            binaries, sources = parse_dpkg_output(dpkg_out)
-            return LinuxInventory(os_release, "deb", binaries, sources)
-        rpm_out = _run(client, "rpm")
-        if rpm_out.strip():
-            return LinuxInventory(os_release, "rpm", parse_rpm_output(rpm_out), {})
-        return LinuxInventory(os_release, None)
+        os_text = _run(client, "os_release")
+        dpkg = _run(client, "dpkg")
+        rpm = None if dpkg[0] == 0 else _run(client, "rpm")   # 127 = no dpkg-query on this host
+        return inventory_from_outputs(os_text, dpkg, rpm)
     finally:
         client.close()
 
@@ -154,11 +191,17 @@ class WindowsInventory:
 
 
 def parse_windows_inventory(output: str) -> WindowsInventory:
+    """Takes the last JSON object line, so a profile banner, a BOM or blank lines
+    around ConvertTo-Json's output don't break the scan."""
     from app.threat_intel.msrc import installed_build, product_name
+    text = output.lstrip("\ufeff").strip()
+    candidates = [line.strip().lstrip("\ufeff") for line in text.splitlines() if line.strip().lstrip("\ufeff").startswith("{")]
     try:
-        info = json.loads(output.strip() or "{}")
+        info = json.loads(candidates[-1] if candidates else (text or "{}"))
     except json.JSONDecodeError as exc:
         raise ValueError(f"Unexpected WinRM output: {output[:200]!r}") from exc
+    if not isinstance(info, dict):
+        raise ValueError(f"Unexpected WinRM output: {output[:200]!r}")
     return WindowsInventory(product=product_name(info), build=installed_build(info), raw=info)
 
 
@@ -174,6 +217,9 @@ def collect_windows_inventory(asset: Asset, vault: ZoneVaultClient) -> WindowsIn
         auth=(creds["username"], creds["password"]),
         transport="ntlm",
         server_cert_validation="validate",
+        # pywinrm's own defaults, written out so a hung host can't hold a store's scan
+        operation_timeout_sec=20,
+        read_timeout_sec=30,
         **kwargs,
     )
     res = session.run_ps(ALLOWED_WINRM_PS)

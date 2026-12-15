@@ -109,4 +109,8 @@ def collect_router_inventory(asset, vault) -> RouterInventory:
     values = asyncio.run(_snmp_get(asset.ip_address, creds))
     if SYS_DESCR not in values:
         raise RuntimeError("SNMPv3 answered without sysDescr; check the user's read view")
-    return RouterInventory(cpes=cpes_from_snmp(values), description=values[SYS_DESCR][:255], raw=values)
+    cpes = cpes_from_snmp(values)
+    if not cpes:
+        # Without this the router looked scanned & clean while nothing was matched
+        raise ValueError(f"Router OS not recognised from SNMP: {values[SYS_DESCR][:120]!r}")
+    return RouterInventory(cpes=cpes, description=values[SYS_DESCR][:255], raw=values)

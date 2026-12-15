@@ -23,7 +23,7 @@ def test_cycle_with_no_approved_assets_skips_the_chord():
 def test_a_failing_store_returns_a_result_instead_of_raising(monkeypatch):
     """A chord drops its callback if any header task raises; that would skip the
     whole fleet's evaluate because of one store."""
-    def boom(site_id, vault):
+    def boom(site_id, vault, progress=None):
         raise ConnectionError("store WAN down")
     monkeypatch.setattr(tasks, "_scan_one_site", boom)
     monkeypatch.setattr(tasks, "_vault", lambda: None)
@@ -53,3 +53,16 @@ def test_site_scan_only_touches_that_sites_approved_assets(session_factory, monk
     monkeypatch.setattr(pipeline, "scan_asset", lambda db, a, vault=None: seen.append(a.mac_address))
     assert tasks._scan_one_site("STORE-001", vault=None) == {"site_id": "STORE-001", "scanned": 1, "with_errors": 0}
     assert seen == ["00:00:00:00:00:01"]
+
+
+def test_store_that_runs_out_of_time_keeps_finished_hosts(monkeypatch):
+    from celery.exceptions import SoftTimeLimitExceeded
+
+    def slow(site_id, vault, progress):
+        progress.update(scanned=7, with_errors=1)
+        raise SoftTimeLimitExceeded()
+    monkeypatch.setattr(tasks, "_scan_one_site", slow)
+    monkeypatch.setattr(tasks, "_vault", lambda: None)
+    out = tasks.scan_site.run("STORE-120")
+    assert out == {"site_id": "STORE-120", "scanned": 7, "with_errors": 1, "failed": "time limit after 7 hosts"}
+    assert tasks.scan_site.soft_time_limit == 120 * 60 < tasks.scan_site.time_limit

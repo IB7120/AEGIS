@@ -8,6 +8,7 @@ import logging
 
 import httpx
 from celery import Celery, chain, chord, group
+from celery.exceptions import SoftTimeLimitExceeded
 from celery.schedules import crontab
 
 from app.config import settings
@@ -91,20 +92,24 @@ def _vault():
         return _VaultUnavailable(str(exc))
 
 
-def _scan_one_site(site_id: str, vault) -> dict:
+def _scan_one_site(site_id: str, vault, progress: dict | None = None) -> dict:
     from app import pipeline
 
-    scanned, errors = 0, 0
+    progress = progress if progress is not None else {}
+    progress.update(site_id=site_id, scanned=0, with_errors=0)
     with _session() as db:
         for asset in pipeline.scannable_assets(db, site_id):
             if pipeline.scan_asset(db, asset, vault=vault):
-                errors += 1
-            scanned += 1
-            db.commit()
-    return {"site_id": site_id, "scanned": scanned, "with_errors": errors}
+                progress["with_errors"] += 1
+            progress["scanned"] += 1
+            db.commit()      # per host, so a time-out keeps every host finished before it
+    return progress
 
 
-@celery.task
+SCAN_SITE_SOFT_LIMIT = settings.scan_site_minutes * 60
+
+
+@celery.task(soft_time_limit=SCAN_SITE_SOFT_LIMIT, time_limit=SCAN_SITE_SOFT_LIMIT + 300)
 def scan_site(site_id: str) -> dict:
     """Scan one store's approved assets, one host at a time.
 
@@ -112,12 +117,21 @@ def scan_site(site_id: str) -> dict:
     & nmap runs at -T2. Stores run side by side, up to the worker's --concurrency.
     Never raises: a chord skips its callback if any header task fails, & one broken
     store must not stop the nightly evaluate for the other 124.
+
+    The soft limit (SCAN_SITE_MINUTES, default 120) ends a slow store cleanly with the
+    hosts it finished. Under the old 60-minute hard limit a 40-host store at about a
+    minute of nmap per host could be killed outright, & a killed task cancels the chord.
     """
+    progress: dict = {"site_id": site_id, "scanned": 0, "with_errors": 0}
     try:
-        return _scan_one_site(site_id, _vault())
+        return _scan_one_site(site_id, _vault(), progress)
+    except SoftTimeLimitExceeded:
+        log.warning("Scan of %s hit the %d-minute limit after %d hosts", site_id,
+                    settings.scan_site_minutes, progress["scanned"])
+        return {**progress, "failed": f"time limit after {progress['scanned']} hosts"}
     except Exception as exc:  # noqa: BLE001
         log.exception("Scan of %s failed", site_id)
-        return {"site_id": site_id, "scanned": 0, "with_errors": 0, "failed": str(exc)[:500]}
+        return {**progress, "failed": str(exc)[:500]}
 
 
 @celery.task
