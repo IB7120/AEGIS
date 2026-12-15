@@ -4,7 +4,7 @@ from typing import List, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -60,6 +60,12 @@ class AssetOut(BaseModel):
     device_class: Optional[str] = None
     dhcp_fingerprint: Optional[str] = None
     mdns_services: Optional[List[str]] = None
+    os_release: Optional[str] = None
+    auth_scan_eligible: bool = False
+    first_seen: Optional[datetime] = None
+    last_seen: Optional[datetime] = None
+    last_scan_at: Optional[datetime] = None
+    open_findings: int = 0
 
     model_config = {"from_attributes": True}
 
@@ -225,21 +231,76 @@ def _queue_rogue_alert(asset: Asset) -> None:
 
 @app.get("/api/v1/assets", response_model=List[AssetOut])
 def list_assets(
+    response: Response,
     status: Optional[ApprovalStatus] = None,
+    site_id: Optional[str] = None,
+    role: Optional[AssetRole] = None,
+    q: Optional[str] = None,
+    limit: Optional[int] = None,
+    offset: int = 0,
     _admin: AdminUser = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    query = select(Asset).order_by(Asset.site_id, Asset.ip_address)
+    """Assets, filtered for the dashboard. X-Total-Count carries the match count before paging."""
+    query = select(Asset)
     if status is not None:
         query = query.where(Asset.status == status)
+    if site_id:
+        query = query.where(Asset.site_id == site_id)
+    if role is not None:
+        query = query.where(Asset.role == role)
+    if q:
+        like = f"%{q.strip()[:64]}%"
+        query = query.where(or_(Asset.hostname.ilike(like), Asset.ip_address.ilike(like),
+                                Asset.mac_address.ilike(like), Asset.site_id.ilike(like)))
+    response.headers["X-Total-Count"] = str(db.scalar(select(func.count()).select_from(query.subquery())) or 0)
+    query = query.order_by(Asset.site_id, Asset.ip_address, Asset.id).offset(max(offset, 0))
+    if limit is not None:
+        query = query.limit(min(max(limit, 1), 1000))
+    assets = db.scalars(query).all()
+    counts = dict(db.execute(
+        select(Finding.asset_id, func.count(Finding.id))
+        .where(Finding.status == FindingStatus.OPEN, Finding.asset_id.in_([a.id for a in assets] or [-1]))
+        .group_by(Finding.asset_id)
+    ).all())
     out = []
-    for asset in db.scalars(query).all():
+    for asset in assets:
         item = AssetOut.model_validate(asset)
         # Vendor & likely device class help an admin decide before approving
         info = profile(asset)
         item.vendor, item.device_class = info["vendor"], info["device_class"]
+        item.open_findings = counts.get(asset.id, 0)
         out.append(item)
     return out
+
+
+@app.get("/api/v1/findings")
+def list_findings(
+    site_id: Optional[str] = None,
+    asset_id: Optional[int] = None,
+    limit: int = 500,
+    _admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Open findings for one site or one asset, worst first, for the store drill-down."""
+    if not site_id and asset_id is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Give site_id or asset_id")
+    query = (select(Finding, Asset).join(Asset, Asset.id == Finding.asset_id)
+             .where(Finding.status == FindingStatus.OPEN))
+    if site_id:
+        query = query.where(Asset.site_id == site_id)
+    if asset_id is not None:
+        query = query.where(Asset.id == asset_id)
+    rows = db.execute(query.order_by(Finding.cvss_score.desc().nulls_last(), Finding.cve_id)
+                      .limit(min(max(limit, 1), 2000))).all()
+    return [{
+        "id": f.id, "cve_id": f.cve_id, "advisory_id": f.advisory_id, "package": f.package_or_cpe,
+        "installed_version": f.installed_version, "fixed_version": f.fixed_version,
+        "patch_available": f.patch_available, "distro_priority": f.distro_priority, "cvss_score": f.cvss_score,
+        "first_seen": f.first_seen.isoformat() if f.first_seen else None,
+        "asset_id": a.id, "site_id": a.site_id, "hostname": a.hostname, "ip_address": a.ip_address,
+        "role": a.role.value if a.role else None,
+    } for f, a in rows]
 
 
 @app.post("/api/v1/gatekeeper/bulk-approve")
@@ -353,20 +414,25 @@ def alert_findings(alert_id: int, _admin: AdminUser = Depends(require_admin), db
 
 @app.get("/api/v1/sites")
 def list_sites(_admin: AdminUser = Depends(require_admin), db: Session = Depends(get_db)):
-    """Per-site counts for the topology map."""
+    """Per-site counts for the overview, topology and store pages."""
     assets = db.execute(select(Asset.site_id, Asset.status, func.count()).group_by(Asset.site_id, Asset.status)).all()
     findings = dict(db.execute(
         select(Asset.site_id, func.count(Finding.id)).join(Finding, Finding.asset_id == Asset.id)
         .where(Finding.status == FindingStatus.OPEN).group_by(Asset.site_id)
     ).all())
+    last_seen = dict(db.execute(select(Asset.site_id, func.max(Asset.last_seen)).group_by(Asset.site_id)).all())
+    blank = {"assets": 0, "pending": 0, "open_findings": 0, "last_seen": None}
     sites: dict[str, dict] = {}
     for site_id, st, n in assets:
-        s = sites.setdefault(site_id, {"site_id": site_id, "assets": 0, "pending": 0, "open_findings": 0})
+        s = sites.setdefault(site_id, {"site_id": site_id, **blank})
         s["assets"] += n
         if st == ApprovalStatus.PENDING_APPROVAL:
             s["pending"] += n
     for site_id, n in findings.items():
-        sites.setdefault(site_id, {"site_id": site_id, "assets": 0, "pending": 0, "open_findings": 0})["open_findings"] = n
+        sites.setdefault(site_id, {"site_id": site_id, **blank})["open_findings"] = n
+    for site_id, seen in last_seen.items():
+        if site_id in sites and seen is not None:
+            sites[site_id]["last_seen"] = (seen if seen.tzinfo else seen.replace(tzinfo=timezone.utc)).isoformat()
     return sorted(sites.values(), key=lambda s: s["site_id"])
 
 
