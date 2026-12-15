@@ -36,6 +36,11 @@ _lock = threading.Lock()
 _session = requests.Session()
 # The agent talks only to the hub; ignore any proxy settings in the environment
 _session.trust_env = False
+# Client certificate for mTLS (scripts/issue-agent-cert.sh). CN must equal SITE_ID.
+AGENT_CERT_FILE = os.getenv("AGENT_CERT_FILE", "")
+AGENT_KEY_FILE = os.getenv("AGENT_KEY_FILE", "")
+if AGENT_CERT_FILE and AGENT_KEY_FILE:
+    _session.cert = (AGENT_CERT_FILE, AGENT_KEY_FILE)
 
 
 def _dhcp_options(dhcp_layer) -> dict:
@@ -129,9 +134,9 @@ def _post(obs: dict) -> bool:
         logger.warning("Hub unreachable (%s); queued %s", exc.__class__.__name__, obs["mac_address"])
         return False
     if resp.status_code in (401, 403):
-        # A bad token won't fix itself by retrying; drop it and say so loudly
-        logger.error("Hub rejected agent token for %s (%s). Check AGENT_API_TOKEN and SITE_ID.",
-                     SITE_ID, resp.status_code)
+        # A bad token or certificate won't fix itself by retrying; drop it and say so loudly
+        logger.error("Hub rejected this agent for %s (%s: %s). Check AGENT_API_TOKEN, SITE_ID and "
+                     "the client certificate in AGENT_CERT_FILE.", SITE_ID, resp.status_code, resp.text[:200])
         return True
     if resp.status_code >= 300:
         logger.warning("Hub returned %s for %s; queued", resp.status_code, obs["mac_address"])
