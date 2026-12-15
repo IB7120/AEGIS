@@ -8,6 +8,9 @@
 # and the hub refuses reports whose site_id doesn't match it.
 # To cut a store off, revoke its token: python -m app.manage revoke-agent-tokens STORE-001
 set -eu
+# Git Bash on Windows rewrites arguments that start with "/" into Windows paths, which turns
+# the certificate subject "/CN=..." into "C:/Program Files/Git/CN=...". Switch that off.
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
 SITE="${1:?Usage: $0 <SITE_ID>}"
 case "$SITE" in *[!A-Za-z0-9._-]*) echo "SITE_ID may only contain letters, digits, . _ -" >&2; exit 1;; esac
 cd "$(dirname "$0")/.."

@@ -10,6 +10,14 @@ const SEVERITY_STYLE: Record<FleetAlertItem["severity"], string> = {
   LOW: "bg-slate-600",
 };
 
+// The score takes the tier's colour, so a 13 no longer looks as urgent as a 98
+const SCORE_STYLE: Record<FleetAlertItem["severity"], string> = {
+  CRITICAL: "text-red-400",
+  HIGH: "text-orange-400",
+  MEDIUM: "text-amber-300",
+  LOW: "text-slate-400",
+};
+
 interface SiteSummary {
   site_id: string;
   assets: number;
@@ -37,7 +45,7 @@ function buildTopology(sites: SiteSummary[]): { nodes: Node[]; edges: Edge[] } {
       data: { label: `${site.site_id}: ${site.assets} assets, ${site.open_findings} findings, ${site.pending} pending` },
       style: { borderColor: risky ? "#f87171" : "#475569", width: 170, fontSize: 11 },
     });
-    edges.push({ id: `e-${id}`, source: "hub", target: id, label: "TLS" });
+    edges.push({ id: `e-${id}`, source: "hub", target: id, label: "mTLS" }); // agents present a client certificate on port 8443
   });
   return { nodes, edges };
 }
@@ -46,6 +54,7 @@ interface ApiAlert {
   id: number;
   cve_id: string;
   title: string;
+  headline: string | null;
   severity: FleetAlertItem["severity"];
   composite_risk_score: number;
   in_cisa_kev: boolean;
@@ -81,6 +90,8 @@ interface ApiAsset {
   mac_address: string;
   hostname: string | null;
   vlan_id: number | null;
+  vendor: string | null;
+  device_class: string | null;
   status: PendingAsset["status"];
 }
 
@@ -149,7 +160,9 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
         ip: a.ip_address,
         mac: a.mac_address,
         hostname: a.hostname ?? "",
-        vlan: a.vlan_id ?? 0,
+        vlan: a.vlan_id,
+        vendor: a.vendor ?? "Unknown vendor",
+        deviceClass: a.device_class ?? "Unknown",
         status: a.status,
       })),
     );
@@ -180,6 +193,7 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
         id: a.id,
         cveId: a.cve_id,
         title: a.title,
+        headline: a.headline ?? a.cve_id,
         severity: a.severity,
         compositeScore: Math.round(a.composite_risk_score),
         inCisaKev: a.in_cisa_kev,
@@ -306,6 +320,8 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
                 <th>IP Address</th>
                 <th>MAC Address</th>
                 <th>Hostname</th>
+                <th>Vendor</th>
+                <th>Likely device</th>
                 <th>VLAN</th>
                 <th>Status</th>
               </tr>
@@ -325,8 +341,10 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
                   <td>{a.siteId}</td>
                   <td className="font-mono">{a.ip}</td>
                   <td className="font-mono">{a.mac}</td>
-                  <td>{a.hostname}</td>
-                  <td>{a.vlan}</td>
+                  <td>{a.hostname || <span className="text-slate-500">not announced</span>}</td>
+                  <td>{a.vendor}</td>
+                  <td>{a.deviceClass}</td>
+                  <td>{a.vlan ?? <span className="text-slate-500">unknown</span>}</td>
                   <td><span className="bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded text-xs">{a.status}</span></td>
                 </tr>
               ))}
@@ -352,11 +370,12 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
                   <span className={`${SEVERITY_STYLE[alert.severity]} text-white text-xs font-bold px-2 py-0.5 rounded mr-2`}>{alert.severity}</span>
                   {alert.inCisaKev && <span className="bg-purple-600 text-white text-xs font-bold px-2 py-0.5 rounded mr-2">CISA KEV</span>}
                   {alert.status !== "NEW" && <span className="text-xs text-slate-400 mr-2">{alert.status}</span>}
-                  <span className="font-semibold text-base">{alert.title}</span>
+                  <span className="font-semibold text-base">{alert.headline}</span>
+                  <div className="text-xs text-slate-400 mt-1">{alert.title}</div>
                 </div>
                 <div className="text-right shrink-0">
                   <div className="text-xs text-slate-400">Composite Risk Score</div>
-                  <div className="text-xl font-bold text-red-400">{alert.compositeScore}/100</div>
+                  <div className={`text-xl font-bold ${SCORE_STYLE[alert.severity]}`}>{alert.compositeScore}/100</div>
                 </div>
               </div>
               <div className="flex gap-2 mt-3 text-xs">
