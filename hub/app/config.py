@@ -1,6 +1,6 @@
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from typing import List
+from typing import Literal, List
 
 
 class Settings(BaseSettings):
@@ -28,19 +28,34 @@ class Settings(BaseSettings):
     # Store agents must present a client certificate whose CN is their SITE_ID
     agent_mtls_required: bool = False
 
-    # Sydney-region Cloud LLM (Zero Data Retention)
-    # Optional. Leave LLM_PROJECT empty and the hub runs without AI remediation text.
-    # gemini-3.5-flash is listed in Google's data-residency table for australia-southeast1
-    # (checked 15 Dec 2026). Confirm on your own project with: python -m app.manage check-llm
+    # Optional AI remediation text from Gemini. Leave it unconfigured & the hub runs without it.
+    # LLM_PROVIDER picks the endpoint:
+    #   vertex   - Vertex AI in LLM_REGION (australia-southeast1), billed to LLM_PROJECT, signed in
+    #              with a service account. Prompts are processed in Sydney.
+    #   aistudio - the Gemini API (generativelanguage.googleapis.com) with GEMINI_API_KEY. Not pinned
+    #              to any region. On a key with no Cloud Billing account Google's terms let it use
+    #              prompts to improve its products & let human reviewers read them.
+    # Confirm either one with: python -m app.manage check-llm
+    llm_provider: Literal["vertex", "aistudio"] = "vertex"
     llm_project: str = ""
     llm_region: str = "australia-southeast1"
-    llm_model: str = "gemini-3.5-flash"
+    # Empty = the provider's default below. gemini-3.5-flash is in Google's data-residency table for
+    # australia-southeast1 (checked 15 Dec 2026); on the Gemini API it now routes to gemini-3.6-flash,
+    # so that provider defaults to gemini-3.8-flash, the current stable Flash model there.
+    llm_model: str = ""
     # Path to a service-account JSON key with roles/aiplatform.user; empty = workload identity
     google_application_credentials: str = ""
+    gemini_api_key: str = ""
+
+    @property
+    def llm_model_id(self) -> str:
+        return self.llm_model or {"vertex": "gemini-3.5-flash", "aistudio": "gemini-3.8-flash"}[self.llm_provider]
 
     @property
     def llm_enabled(self) -> bool:
-        return bool(self.llm_project and self.llm_model)
+        if self.llm_provider == "aistudio":
+            return bool(self.gemini_api_key)
+        return bool(self.llm_project)
 
     # Unfixed distro vulnerabilities only raise alerts at or above this distro priority
     # (negligible, low, medium, high, critical). KEV-listed CVEs always alert.
