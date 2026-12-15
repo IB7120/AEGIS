@@ -36,8 +36,9 @@ jobs:
           cache: pip
           cache-dependency-path: hub/requirements.txt
       - run: pip install -r requirements.txt
-      - name: Unit tests (SQLite)
-        run: pytest -q
+      - name: Unit tests (SQLite) with coverage
+        # 83% on 15 Dec 2026; the floor stops it sliding back
+        run: pytest -q --cov=app --cov-report=term --cov-fail-under=80
       - name: Migrations match the models (Postgres)
         env:
           DATABASE_URL: postgresql+psycopg://dcc_admin:ci-only-password@localhost:5432/cyber_consultant
