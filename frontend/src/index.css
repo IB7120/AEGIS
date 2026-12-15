@@ -1,1 +1,35 @@
 @import "tailwindcss";
+
+/* AEGIS look: square edges, muted surfaces, colour reserved for severity */
+@theme {
+  --font-sans: "Segoe UI", "IBM Plex Sans", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Mono", "IBM Plex Mono", ui-monospace, Consolas, "Liberation Mono", monospace;
+
+  --color-canvas: #0b0f14;
+  --color-panel: #10151c;
+  --color-panel-2: #151b23;
+  --color-line: #232b36;
+  --color-line-strong: #323c49;
+  --color-ink: #d8dee6;
+  --color-ink-muted: #8a96a6;
+  --color-ink-faint: #5f6b7a;
+  --color-accent: #4a7fb5;
+  --color-accent-strong: #5b90c6;
+
+  /* Status palette (dataviz reference): always shown with a text label */
+  --color-sev-critical: #dc3c3d;
+  --color-sev-high: #f18a59;
+  --color-sev-medium: #fbb315;
+  --color-sev-low: #7b8794;
+  --color-ok: #0aac23;
+}
+
+html, body, #root { height: 100%; }
+body { background: var(--color-canvas); color: var(--color-ink); }
+
+:focus-visible { outline: 2px solid var(--color-accent-strong); outline-offset: 1px; }
+
+/* React Flow: match the square, muted look */
+.react-flow__node { border-radius: 0 !important; }
+.react-flow__controls button { background: var(--color-panel-2); border-color: var(--color-line); fill: var(--color-ink-muted); }
+.react-flow__attribution { display: none; }
