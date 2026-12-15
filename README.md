@@ -31,7 +31,7 @@ Re-running `setup.sh` is safe. It keeps `.env`, the certificates & existing admi
 | `postgres` | Assets, findings, alerts, advisories, tokens (Postgres 16) |
 | `redis` | Celery broker, plus short-lived LLM proxy context (1 hour TTL) |
 | `hub-api` | FastAPI over HTTPS, reachable only inside the Docker network. Runs `alembic upgrade head` on start |
-| `celery-worker` | Threat-intel refresh, scans, matching, alerts, AI remediation |
+| `celery-worker` | Threat-intel refresh, scans, matching, alerts, AI remediation. The nightly cycle runs one scan task per store, 4 stores at a time; evaluate starts once every store has finished |
 | `celery-beat` | Schedule: full cycle 01:00, KEV refresh every 2 hours 07:20 to 19:20, digest 07:00 (Australia/Sydney) |
 | `frontend` | nginx: the React dashboard on port 3000, and the store-agent gateway on 8443 that checks client certificates |
 | `site-agent` | One per store, from `docker-compose.agent.yml`. Needs `NET_RAW` only |
