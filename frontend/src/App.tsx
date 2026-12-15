@@ -102,8 +102,8 @@ function NavGroup({ title, children }: { title: string; children: ReactNode }) {
 
 function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const fleet = useFleet(onLogout);
-  const route = useRoute();
-  const page = route[0];
+  const { path, hash } = useRoute();
+  const page = path[0];
   const [navOpen, setNavOpen] = useState(false);
 
   useEffect(() => setNavOpen(false), [page]);
@@ -118,7 +118,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   let content: ReactNode;
   switch (page) {
     case "alerts":
-      content = <Alerts fleet={fleet} />;
+      content = <Alerts key={hash} fleet={fleet} />;
       break;
     case "approvals":
       content = <Approvals fleet={fleet} />;
