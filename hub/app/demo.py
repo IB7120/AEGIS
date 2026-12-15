@@ -1,9 +1,14 @@
 """Demo data so a fresh install shows something before the first real scan.
 
-Every advisory ID starts with DEMO- and every site ID with DEMO-, so nothing here
-can be mistaken for a real CVE or a real store. The findings and alerts are built
-by the same match_asset / record_findings / rebuild_alerts code the nightly cycle
-runs, so the demo exercises the real pipeline rather than hand-written rows.
+Every site ID starts with DEMO-, so no demo store can be mistaken for a real one.
+The advisories are real, public CVEs with the exact Ubuntu 22.04 fix versions from
+Ubuntu's OSV feed, and the KEV and EPSS values are real (checked December 2026). Real
+IDs are what let the optional AI remediation run on the demo: the privacy proxy only
+sends well-formed CVE IDs out. The advisory rows themselves keep a DEMO- prefix so a
+later OSV refresh never collides with them and clear-demo can find them again.
+
+The findings and alerts are built by the same match_asset / record_findings /
+rebuild_alerts code the nightly cycle runs, so the demo exercises the real pipeline.
 
   python -m app.manage seed-demo     (adds the demo rows)
   python -m app.manage clear-demo    (removes them again)
@@ -18,28 +23,35 @@ from app.pipeline import match_asset, rebuild_alerts, record_findings
 DEMO_PREFIX = "DEMO-"
 SITES = ["DEMO-HO", "DEMO-STORE-001", "DEMO-STORE-002", "DEMO-STORE-003"]
 
-# (advisory id, source package, fixed version or None, Ubuntu priority, summary)
+# (CVE, source package, Ubuntu 22.04 fixed version or None, Ubuntu priority, summary)
+# Fixed versions and priorities: https://api.osv.dev/v1/vulns/UBUNTU-<CVE>
 ADVISORIES = [
-    ("DEMO-2026-0001", "openssl", "3.0.2-0ubuntu1.20", "high",
-     "TLS handshake memory corruption in libssl"),
-    ("DEMO-2026-0002", "sudo", "1.9.9-1ubuntu2.6", "medium",
-     "Privilege escalation through a crafted sudoers alias"),
-    ("DEMO-2026-0003", "openssh", "1:8.9p1-3ubuntu0.14", "high",
-     "Pre-auth race condition in sshd signal handling"),
-    ("DEMO-2026-0004", "glibc", None, "low",
-     "Unfixed low-priority issue (recorded, not alerted)"),
-    ("DEMO-2026-0005", "glibc", None, "critical",
-     "Unfixed critical issue in the dynamic loader (alerts even without a fix)"),
+    ("CVE-2023-4911", "glibc", "2.35-0ubuntu3.4", "high",
+     "Looney Tunables: buffer overflow in the dynamic loader's GLIBC_TUNABLES handling "
+     "lets a local user run code as root through setuid programs"),
+    ("CVE-2023-22809", "sudo", "1.9.9-1ubuntu2.2", "medium",
+     "sudoedit trusts extra arguments in the user's EDITOR variables, letting a user "
+     "allowed to edit one file edit any file as root"),
+    ("CVE-2024-6387", "openssh", "1:8.9p1-3ubuntu0.10", "high",
+     "regreSSHion: signal handler race in sshd can let an unauthenticated remote "
+     "attacker run code as root on glibc-based Linux"),
+    ("CVE-2016-20013", "glibc", None, "negligible",
+     "sha256crypt and sha512crypt take time proportional to password length, so very "
+     "long passwords can tie up the CPU (no fix planned: recorded, not alerted)"),
+    ("CVE-2023-0286", "openssl", "3.0.2-0ubuntu1.8", "high",
+     "Type confusion when comparing X.400 addresses in X.509 GeneralNames can let an "
+     "attacker read memory or crash the process during CRL checks"),
 ]
-# Pretend intel: 0001 is in KEV with a high EPSS, 0003 has a moderate EPSS
-INTEL = {"DEMO-2026-0001": (True, 0.94), "DEMO-2026-0003": (False, 0.31)}
+# Real CISA KEV membership and FIRST EPSS scores (2026-12-15)
+INTEL = {"CVE-2023-4911": (True, 0.638), "CVE-2024-6387": (False, 0.995),
+         "CVE-2023-0286": (False, 0.599), "CVE-2023-22809": (False, 0.554)}
+DEMO_CVES = [a[0] for a in ADVISORIES]
 
-OLD = {"openssl": "3.0.2-0ubuntu1.15", "sudo": "1.9.9-1ubuntu2.4",
-       "openssh": "1:8.9p1-3ubuntu0.10", "glibc": "2.35-0ubuntu3.8"}
-PATCHED = {"openssl": "3.0.2-0ubuntu1.20", "sudo": "1.9.9-1ubuntu2.6",
-           "openssh": "1:8.9p1-3ubuntu0.14", "glibc": "2.35-0ubuntu3.8"}
-
-
+# Real jammy versions: an unpatched 2022 install, and one with every fix above
+OLD = {"openssl": "3.0.2-0ubuntu1.7", "sudo": "1.9.9-1ubuntu2.1",
+       "openssh": "1:8.9p1-3ubuntu0.1", "glibc": "2.35-0ubuntu3.1"}
+PATCHED = {"openssl": "3.0.2-0ubuntu1.17", "sudo": "1.9.9-1ubuntu2.5",
+           "openssh": "1:8.9p1-3ubuntu0.10", "glibc": "2.35-0ubuntu3.19"}
 # Real vendor prefixes (OUIs) so the approval queue shows real vendor names;
 # the last 3 bytes are made up
 OUI = {AssetRole.HEAD_OFFICE_SERVER: "F8:BC:12", AssetRole.POS_BOH: "B8:CA:3A", AssetRole.PRINTER: "00:07:4D"}
@@ -63,13 +75,14 @@ def seed(db: Session) -> dict:
     if db.scalars(select(Asset).where(Asset.site_id.like(f"{DEMO_PREFIX}%"))).first():
         return {"skipped": "demo data already present"}
 
-    for adv_id, pkg, fixed, prio, summary in ADVISORIES:
-        db.add(Advisory(source="osv", advisory_id=adv_id, cve_ids=[adv_id], ecosystem="Ubuntu:22.04:LTS",
-                        package=pkg, scheme="deb", introduced="0", fixed=fixed,
-                        distro_priority=prio, summary=summary))
+    for cve, pkg, fixed, prio, summary in ADVISORIES:
+        db.add(Advisory(source="osv", advisory_id=f"{DEMO_PREFIX}UBUNTU-{cve}", cve_ids=[cve],
+                        ecosystem="Ubuntu:22.04:LTS", package=pkg, scheme="deb", introduced="0",
+                        fixed=fixed, distro_priority=prio, summary=summary))
     for cve, (kev, epss) in INTEL.items():
-        db.add(CveIntel(cve_id=cve, in_kev=kev, epss=epss))
-
+        if db.get(CveIntel, cve) is None:      # a real KEV/EPSS refresh may already have it
+            db.add(CveIntel(cve_id=cve, in_kev=kev, epss=epss,
+                            kev_date_added="2023-11-21" if kev else None))
     ubuntu = dict(os_release="ubuntu-22.04", package_scheme="deb", auth_scan_eligible=True)
     assets = [
         _asset("DEMO-HO", 1, AssetRole.HEAD_OFFICE_SERVER, ApprovalStatus.APPROVED, "10.0.1.10",
@@ -104,8 +117,13 @@ def clear(db: Session) -> dict:
     demo_assets = select(Asset.id).where(Asset.site_id.like(f"{DEMO_PREFIX}%"))
     f = db.execute(delete(Finding).where(Finding.asset_id.in_(demo_assets))).rowcount
     a = db.execute(delete(Asset).where(Asset.site_id.like(f"{DEMO_PREFIX}%"))).rowcount
-    al = db.execute(delete(FleetAlert).where(FleetAlert.cve_id.like(f"{DEMO_PREFIX}%"))).rowcount
+    # The CVEs are real, so only drop alerts that cover nothing but demo sites
+    al = 0
+    for alert in db.scalars(select(FleetAlert).where(FleetAlert.cve_id.in_(DEMO_CVES))).all():
+        if all(str(s).startswith(DEMO_PREFIX) for s in alert.affected_site_ids or []):
+            db.delete(alert)
+            al += 1
     db.execute(delete(Advisory).where(Advisory.advisory_id.like(f"{DEMO_PREFIX}%")))
-    db.execute(delete(CveIntel).where(CveIntel.cve_id.like(f"{DEMO_PREFIX}%")))
+    # KEV/EPSS rows are real public facts and may be shared with real findings: kept
     db.commit()
     return {"assets": a, "findings": f, "alerts": al}

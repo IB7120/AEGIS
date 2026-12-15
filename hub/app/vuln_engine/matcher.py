@@ -70,7 +70,7 @@ def _expand(adv: AdvisoryRange, package_label: str, installed: str) -> list[Matc
             cvss=adv.cvss,
         )
         for cve in cves
-        if cve.startswith(("CVE-", "DEMO-"))  # DEMO- only comes from app/demo.py seed data
+        if cve.startswith("CVE-")
     ]
 
 
