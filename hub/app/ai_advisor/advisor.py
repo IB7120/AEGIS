@@ -64,12 +64,16 @@ class GroundedRemediationOutput(BaseModel):
 
 
 class SydneyAIAdvisor:
-    """Vertex AI Gemini client pinned to the Sydney regional endpoint. No tools, no function calling.
+    """Gemini client with no tools & no function calling, on one of two endpoints.
 
-    Data residency comes from calling the australia-southeast1 endpoint. Zero data
-    retention is a Google Cloud project setting (see Google's "zero data retention"
-    page for Vertex AI), not something a request header can switch on, so the
-    original X-Zero-Data-Retention / X-Data-Residency headers were removed.
+    LLM_PROVIDER=vertex (default) calls Vertex AI in australia-southeast1 with a
+    service-account token, so prompts are processed in Sydney. Zero data retention
+    is a Google Cloud project setting (Google's "zero data retention" page for
+    Vertex AI), not a request header, so the original X-Zero-Data-Retention &
+    X-Data-Residency headers were removed.
+
+    LLM_PROVIDER=aistudio calls the Gemini API with an API key. Same request &
+    response shape, but Google doesn't pin it to a region.
     """
 
     def __init__(self, token_provider=None, client: httpx.Client | None = None) -> None:
@@ -78,9 +82,29 @@ class SydneyAIAdvisor:
 
     @property
     def url(self) -> str:
+        model = settings.llm_model_id
+        if settings.llm_provider == "aistudio":
+            return f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         region = settings.llm_region
         return (f"https://{region}-aiplatform.googleapis.com/v1/projects/{settings.llm_project}"
-                f"/locations/{region}/publishers/google/models/{settings.llm_model}:generateContent")
+                f"/locations/{region}/publishers/google/models/{model}:generateContent")
+
+    def _headers(self) -> dict:
+        if settings.llm_provider == "aistudio":
+            # Header, not ?key=: a URL with the key would end up in httpx errors & logs
+            return {"x-goog-api-key": settings.gemini_api_key, "Content-Type": "application/json"}
+        return {"Authorization": f"Bearer {self._token_provider()}", "Content-Type": "application/json"}
+
+    def _post(self, payload: dict, timeout: float) -> httpx.Response:
+        if not settings.llm_enabled:
+            need = "GEMINI_API_KEY" if settings.llm_provider == "aistudio" else "LLM_PROJECT"
+            raise RuntimeError(f"LLM is not configured (LLM_PROVIDER={settings.llm_provider}, set {need})")
+        client = self._client or httpx.Client(timeout=timeout)
+        try:
+            return client.post(self.url, headers=self._headers(), json=payload)
+        finally:
+            if self._client is None:
+                client.close()
 
     def build_prompt(self, req: SanitizedLLMRequest) -> str:
         zero_day_rules = ""
@@ -109,43 +133,40 @@ class SydneyAIAdvisor:
         )
 
     def check(self) -> dict:
-        """One tiny call to prove the project, key, region & model all work together.
-        A 404 means this model isn't served from this region for this project."""
-        if not settings.llm_enabled:
-            raise RuntimeError("LLM is not configured (set LLM_PROJECT)")
+        """One tiny call to prove the credentials, endpoint & model work together.
+        On Vertex a 404 means this model isn't served from this region for this project."""
         payload = {"contents": [{"role": "user", "parts": [{"text": "Reply with the single word OK."}]}],
                    "generationConfig": {"temperature": 0, "maxOutputTokens": 8}}
-        headers = {"Authorization": f"Bearer {self._token_provider()}", "Content-Type": "application/json"}
-        client = self._client or httpx.Client(timeout=30)
-        try:
-            resp = client.post(self.url, headers=headers, json=payload)
-        finally:
-            if self._client is None:
-                client.close()
+        resp = self._post(payload, timeout=30)
+        model = settings.llm_model_id
         if resp.status_code == 404:
-            raise RuntimeError(f"{settings.llm_model} isn't available in {settings.llm_region} for this project (404)")
+            where = ("on the Gemini API" if settings.llm_provider == "aistudio"
+                     else f"in {settings.llm_region} for this project")
+            raise RuntimeError(f"{model} isn't available {where} (404)")
+        if resp.status_code in (400, 401, 403):
+            try:
+                reason = resp.json()["error"]["message"]
+            except (ValueError, KeyError, TypeError):
+                reason = resp.text[:200]
+            raise RuntimeError(f"Google refused the request ({resp.status_code}): {reason}")
         resp.raise_for_status()
         body = resp.json()
-        return {"endpoint": self.url.split("/v1/")[0], "model": settings.llm_model,
-                "model_version": body.get("modelVersion"), "status": resp.status_code}
+        result = {"provider": settings.llm_provider, "endpoint": self.url.split("/v1")[0], "model": model,
+                  "model_version": body.get("modelVersion"), "status": resp.status_code}
+        if settings.llm_provider == "aistudio":
+            result["note"] = ("Gemini API: not pinned to a region. Without a Cloud Billing account on the "
+                              "key's project, Google may use prompts to improve its products.")
+        return result
 
     def generate_remediation(self, req: SanitizedLLMRequest) -> GroundedRemediationOutput:
-        if not settings.llm_enabled:
-            raise RuntimeError("LLM is not configured (set LLM_PROJECT)")
         payload = {
             "contents": [{"role": "user", "parts": [{"text": self.build_prompt(req)}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
             # No "tools" key at all: the model has no function-calling surface
         }
-        headers = {"Authorization": f"Bearer {self._token_provider()}", "Content-Type": "application/json"}
-        client = self._client or httpx.Client(timeout=60)
-        try:
-            resp = client.post(self.url, headers=headers, json=payload)
-            resp.raise_for_status()
-            raw_json = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-        finally:
-            if self._client is None:
-                client.close()
+        resp = self._post(payload, timeout=60)
+        resp.raise_for_status()
+        raw_json = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
 
         parsed = GroundedRemediationOutput.model_validate(json.loads(raw_json))
         if parsed.cve_id != req.cve_id:

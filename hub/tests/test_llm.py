@@ -80,7 +80,9 @@ def test_proxy_context_round_trip_via_store():
 def test_default_model_is_sydney_gemini_and_check_reports_404(monkeypatch):
     from app.config import Settings
     monkeypatch.delenv("LLM_MODEL", raising=False)
-    assert Settings(_env_file=None).llm_model == "gemini-3.5-flash"
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    assert Settings(_env_file=None).llm_model_id == "gemini-3.5-flash"
+    assert Settings(_env_file=None, llm_provider="aistudio").llm_model_id == "gemini-3.8-flash"
     monkeypatch.setattr(adv_mod.settings, "llm_project", "acme-sec")
     monkeypatch.setattr(adv_mod.settings, "llm_model", "gemini-3.5-flash")
     ok = httpx.Client(transport=httpx.MockTransport(
@@ -91,3 +93,68 @@ def test_default_model_is_sydney_gemini_and_check_reports_404(monkeypatch):
     missing = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404, json={})))
     with pytest.raises(RuntimeError, match="isn't available in australia-southeast1"):
         SydneyAIAdvisor(token_provider=lambda: "t", client=missing).check()
+
+
+def _aistudio(monkeypatch, key="AIza-test-key"):
+    monkeypatch.setattr(adv_mod.settings, "llm_provider", "aistudio")
+    monkeypatch.setattr(adv_mod.settings, "gemini_api_key", key)
+    monkeypatch.setattr(adv_mod.settings, "llm_model", "")
+    monkeypatch.setattr(adv_mod.settings, "llm_project", "")
+
+
+def test_aistudio_url_and_key_header(monkeypatch):
+    _aistudio(monkeypatch)
+    seen = {}
+
+    def handler(request):
+        seen["url"], seen["headers"] = str(request.url), request.headers
+        seen["body"] = json.loads(request.read())
+        return _llm_reply({"cve_id": "CVE-2026-1111", "executive_summary": "Isolate it.",
+                           "remediation_steps": ["Block the port"], "cited_advisory_reference": "USN-1"})
+
+    def no_token():
+        raise AssertionError("the Gemini API path must not ask Google for an OAuth token")
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        out = SydneyAIAdvisor(token_provider=no_token, client=client).generate_remediation(REQ)
+    assert seen["url"] == "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
+    assert seen["headers"]["x-goog-api-key"] == "AIza-test-key"
+    assert "authorization" not in seen["headers"] and "key=" not in seen["url"]
+    assert "tools" not in seen["body"] and out.cve_id == "CVE-2026-1111"
+
+
+def test_aistudio_needs_a_key_and_says_so(monkeypatch):
+    _aistudio(monkeypatch, key="")
+    with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
+        SydneyAIAdvisor(token_provider=lambda: "t").check()
+    # A Vertex project alone doesn't switch the Gemini API path on
+    monkeypatch.setattr(adv_mod.settings, "llm_project", "acme-sec")
+    assert not adv_mod.settings.llm_enabled
+
+
+def test_aistudio_check_warns_about_region_and_unpaid_terms(monkeypatch):
+    _aistudio(monkeypatch)
+    ok = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json={"modelVersion": "gemini-3.8-flash", "candidates": []})))
+    result = SydneyAIAdvisor(client=ok).check()
+    assert result["provider"] == "aistudio" and result["endpoint"] == "https://generativelanguage.googleapis.com"
+    assert "not pinned to a region" in result["note"]
+    missing = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404, json={})))
+    with pytest.raises(RuntimeError, match="on the Gemini API"):
+        SydneyAIAdvisor(client=missing).check()
+
+
+def test_api_key_never_appears_in_http_errors(monkeypatch):
+    _aistudio(monkeypatch, key="AIza-secret-123")
+    bad = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(403, json={"error": "denied"})))
+    with pytest.raises(httpx.HTTPStatusError) as err:
+        SydneyAIAdvisor(client=bad).generate_remediation(REQ)
+    assert "AIza-secret-123" not in str(err.value)
+
+
+def test_check_explains_a_rejected_key(monkeypatch):
+    """Shape of Google's real answer to a bad key (seen live on 15 Dec 2026)."""
+    _aistudio(monkeypatch)
+    bad = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(400, json={"error": {
+        "code": 400, "message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT"}})))
+    with pytest.raises(RuntimeError, match="API key not valid"):
+        SydneyAIAdvisor(client=bad).check()
