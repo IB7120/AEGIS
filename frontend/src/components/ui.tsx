@@ -122,3 +122,32 @@ export function Stat({ label, value, note, accent, to }: { label: string; value:
 
 export const th = "px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wider text-ink-muted";
 export const td = "px-3 py-2 align-top";
+
+const APPROVAL: Record<string, { label: string; tone: string }> = {
+  PENDING_APPROVAL: { label: "Pending", tone: "border-sev-medium/60 text-sev-medium" },
+  APPROVED: { label: "Approved", tone: "border-line-strong text-ink" },
+  PASSIVE_ONLY: { label: "Passive only", tone: "border-line-strong text-ink-muted" },
+  BYOD_PASSIVE_ONLY: { label: "BYOD, passive", tone: "border-line-strong text-ink-muted" },
+  BLOCKED_EXCLUDED: { label: "Excluded", tone: "border-line-strong text-ink-faint" },
+};
+
+export function ApprovalTag({ status }: { status: string }) {
+  const a = APPROVAL[status] ?? { label: status, tone: "border-line-strong text-ink-muted" };
+  return <span className={`inline-block whitespace-nowrap border px-1.5 py-px text-[10px] font-semibold uppercase tracking-wider ${a.tone}`}>{a.label}</span>;
+}
+
+/** Sortable column header: click to sort, click again to flip. */
+export function SortHeader<K extends string>({ label, k, sort, onSort, align = "left" }: {
+  label: string; k: K; sort: { key: K; dir: 1 | -1 }; onSort: (k: K) => void; align?: "left" | "right";
+}) {
+  const active = sort.key === k;
+  return (
+    <th className={`${th} ${align === "right" ? "text-right" : ""}`} aria-sort={active ? (sort.dir === 1 ? "ascending" : "descending") : "none"}>
+      <button type="button" onClick={() => onSort(k)} className={`uppercase tracking-wider hover:text-ink ${active ? "text-ink" : ""}`}>
+        {label}<span aria-hidden className="ml-1 inline-block w-2">{active ? (sort.dir === 1 ? "▲" : "▼") : ""}</span>
+      </button>
+    </th>
+  );
+}
+
+export const searchInput = "border border-line-strong bg-canvas px-3 py-1.5 text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none";

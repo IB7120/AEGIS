@@ -4,8 +4,10 @@ import { href, useRoute } from "./router";
 import { Button } from "./components/ui";
 import Overview from "./pages/Overview";
 import Alerts from "./pages/Alerts";
-import Approvals from "./pages/Approvals";
 import Topology from "./pages/Topology";
+import Sites from "./pages/Sites";
+import Site from "./pages/Site";
+import AssetsPage from "./pages/Assets";
 
 function LoginForm({ onLogin }: { onLogin: (username: string) => void }) {
   const [username, setUsername] = useState("");
@@ -121,7 +123,13 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
       content = <Alerts key={hash} fleet={fleet} />;
       break;
     case "approvals":
-      content = <Approvals fleet={fleet} />;
+      content = <AssetsPage key={hash} fleet={fleet} queue />;
+      break;
+    case "sites":
+      content = path[1] ? <Site key={path[1]} fleet={fleet} siteId={path[1]} /> : <Sites fleet={fleet} />;
+      break;
+    case "assets":
+      content = <AssetsPage key={hash} fleet={fleet} />;
       break;
     case "topology":
       content = <Topology fleet={fleet} />;
@@ -143,9 +151,11 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
             <NavItem to="overview" label="Overview" active={page === "overview"} />
             <NavItem to="alerts" label="Fleet alerts" active={page === "alerts"} count={fleet.alerts.length}
               countTone={critical ? "border-sev-critical/70 text-sev-critical" : undefined} />
+            <NavItem to="sites" label="Sites" active={page === "sites"} count={fleet.sites.length} />
             <NavItem to="topology" label="Site topology" active={page === "topology"} />
           </NavGroup>
           <NavGroup title="Assets">
+            <NavItem to="assets" label="Inventory" active={page === "assets"} />
             <NavItem to="approvals" label="Approval queue" active={page === "approvals"} count={fleet.pending.length}
               countTone="border-sev-medium/70 text-sev-medium" />
           </NavGroup>

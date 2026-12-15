@@ -33,3 +33,4 @@ body { background: var(--color-canvas); color: var(--color-ink); }
 .react-flow__node { border-radius: 0 !important; }
 .react-flow__controls button { background: var(--color-panel-2); border-color: var(--color-line); fill: var(--color-ink-muted); }
 .react-flow__attribution { display: none; }
+.react-flow__handle { opacity: 0; }

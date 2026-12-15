@@ -52,7 +52,7 @@ export default function Overview({ fleet }: { fleet: Fleet }) {
           to={hrefQ(["alerts"], { nopatch: "1" })} />
         <Stat label="Pending approval" value={pending.length} accent={pending.length ? SEV_TEXT.MEDIUM : undefined} note="Default-deny queue"
           to={href("approvals")} />
-        <Stat label="Sites with findings" value={`${sitesWithFindings}/${sites.length}`} note="Open findings > 0" />
+        <Stat label="Sites with findings" value={`${sitesWithFindings}/${sites.length}`} note="Open findings > 0" to={href("sites")} />
       </div>
 
       <Panel title="Open alerts by tier" className="mt-4">
@@ -93,7 +93,7 @@ export default function Overview({ fleet }: { fleet: Fleet }) {
         </Panel>
 
         <Panel title="Sites by open findings" className="xl:col-span-2" bodyClass=""
-          actions={<a href={href("topology")} className="text-xs text-accent-strong hover:underline">Topology</a>}>
+          actions={<a href={href("sites")} className="text-xs text-accent-strong hover:underline">All sites</a>}>
           {loaded && worstSites.length === 0 ? (
             <div className="p-4"><EmptyState title="No sites reporting yet">Sites appear when their agent sends its first report.</EmptyState></div>
           ) : (
@@ -104,7 +104,7 @@ export default function Overview({ fleet }: { fleet: Fleet }) {
               <tbody>
                 {worstSites.map((s) => (
                   <tr key={s.site_id} className="border-b border-line/70 last:border-0">
-                    <td className={`${td} whitespace-nowrap font-mono text-xs text-ink`}>{s.site_id}</td>
+                    <td className={`${td} whitespace-nowrap font-mono text-xs`}><a href={href("sites", s.site_id)} className="text-accent-strong hover:underline">{s.site_id}</a></td>
                     <td className={td}>
                       <div className="flex items-center gap-2">
                         <div className="h-2 w-24 bg-panel-2" aria-hidden>
