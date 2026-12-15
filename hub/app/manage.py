@@ -6,7 +6,7 @@
   python -m app.manage seed-demo                       (sample stores, findings & alerts)
   python -m app.manage clear-demo
   python -m app.manage admin-count                     (used by setup.sh)
-  python -m app.manage check-llm                       (one test call to the Sydney Gemini endpoint)
+  python -m app.manage check-llm                       (one test call to the configured Gemini endpoint)
 
 create-admin reads the password from DCC_ADMIN_PASSWORD if set (used by setup.sh),
 otherwise it prompts.
