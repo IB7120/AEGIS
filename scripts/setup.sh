@@ -68,5 +68,6 @@ else
   echo "  Add another with: docker compose exec hub-api python -m app.manage create-admin <name>"
 fi
 echo "Your browser will warn about the certificate until you trust certs/ca.crt."
-echo "Next: issue a store token with"
+echo "Next, for each store, issue a token and a client certificate:"
 echo "  docker compose exec hub-api python -m app.manage create-agent-token STORE-001"
+echo "  ./scripts/issue-agent-cert.sh STORE-001"

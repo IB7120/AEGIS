@@ -30,8 +30,9 @@ services:
     build: ./hub
     restart: unless-stopped
     env_file: .env
-    ports:
-      - "8443:8000"
+    # No published port: dashboard traffic arrives via nginx on 3000, agents via nginx on 8443
+    expose:
+      - "8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -86,7 +87,8 @@ services:
     volumes:
       - ./certs:/certs:ro
     ports:
-      - "3000:443"
+      - "3000:443"    # dashboard
+      - "8443:8443"   # store agents (client certificates checked here)
     depends_on:
       hub-api:
         condition: service_healthy

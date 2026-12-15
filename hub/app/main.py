@@ -145,12 +145,19 @@ def me(admin: AdminUser = Depends(require_admin)):
 @app.post("/api/v1/ingest/passive")
 def ingest_passive(
     obs: PassiveObservationIn,
+    request: Request,
     agent: AgentToken = Depends(require_agent),
     db: Session = Depends(get_db),
 ):
     # A store's token only vouches for that store's observations
     if obs.site_id != agent.site_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Token is not valid for this site_id")
+    if settings.agent_mtls_required:
+        # nginx on the agent port verified the certificate against the CA and passes the
+        # result here; the hub has no published port, so these headers can't be forged
+        verified = request.headers.get("x-agent-cert-verify") == "SUCCESS"
+        if not verified or request.headers.get("x-agent-cert-cn") != obs.site_id:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Client certificate for this site_id required")
     mac = obs.mac_address.strip().upper().replace("-", ":")
     asset = db.scalars(
         select(Asset).where(Asset.site_id == obs.site_id, Asset.mac_address == mac)

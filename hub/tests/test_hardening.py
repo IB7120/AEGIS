@@ -81,3 +81,22 @@ def test_vault_static_token_fallback_and_unconfigured(monkeypatch):
     monkeypatch.setattr(settings, "vault_token", "")
     with pytest.raises(RuntimeError, match="isn't configured"):
         vault_client.ZoneVaultClient(client=FakeHvac())
+
+
+OBS = {"site_id": "STORE-001", "ip_address": "10.1.20.9", "mac_address": "00:11:22:33:44:99"}
+
+
+def test_mtls_required_checks_nginx_verified_cn(client, agent_token, monkeypatch):
+    monkeypatch.setattr(settings, "agent_mtls_required", True)
+    auth = {"Authorization": f"Bearer {agent_token}"}
+    post = lambda extra: client.post("/api/v1/ingest/passive", json=OBS, headers={**auth, **extra}).status_code
+    assert post({}) == 403                                                       # no certificate
+    assert post({"X-Agent-Cert-Verify": "FAILED:unknown ca", "X-Agent-Cert-CN": "STORE-001"}) == 403
+    assert post({"X-Agent-Cert-Verify": "SUCCESS", "X-Agent-Cert-CN": "STORE-002"}) == 403   # another store's cert
+    assert post({"X-Agent-Cert-Verify": "SUCCESS", "X-Agent-Cert-CN": "STORE-001"}) == 200
+
+
+def test_mtls_off_keeps_token_only_mode(client, agent_token, monkeypatch):
+    monkeypatch.setattr(settings, "agent_mtls_required", False)
+    resp = client.post("/api/v1/ingest/passive", json=OBS, headers={"Authorization": f"Bearer {agent_token}"})
+    assert resp.status_code == 200

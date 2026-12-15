@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     session_ttl_minutes: int = 480
     # Keep True in production; the cookie then only travels over HTTPS
     cookie_secure: bool = True
+    # Store agents must present a client certificate whose CN is their SITE_ID
+    agent_mtls_required: bool = False
 
     # Sydney-region Cloud LLM (Zero Data Retention)
     # Optional. Leave LLM_PROJECT empty and the hub runs without AI remediation text.

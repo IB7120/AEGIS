@@ -28,21 +28,24 @@ Re-running `setup.sh` is safe. It keeps `.env`, the certificates & existing admi
 |---|---|
 | `postgres` | Assets, findings, alerts, advisories, tokens (Postgres 16) |
 | `redis` | Celery broker, plus short-lived LLM proxy context (1 hour TTL) |
-| `hub-api` | FastAPI on HTTPS port 8443. Runs `alembic upgrade head` on start |
+| `hub-api` | FastAPI over HTTPS, reachable only inside the Docker network. Runs `alembic upgrade head` on start |
 | `celery-worker` | Threat-intel refresh, scans, matching, alerts, AI remediation |
 | `celery-beat` | Schedule: full cycle 01:00, KEV refresh every 2 hours 07:20 to 19:20, digest 07:00 (Australia/Sydney) |
-| `frontend` | React dashboard behind nginx on HTTPS port 3000; proxies `/api/` to the hub and verifies its certificate |
+| `frontend` | nginx: the React dashboard on port 3000, and the store-agent gateway on 8443 that checks client certificates |
 | `site-agent` | One per store, from `docker-compose.agent.yml`. Needs `NET_RAW` only |
 
 ## Adding a store
 
-On the hub, issue a token for the store. It's shown once & stored only as a SHA-256 hash.
+Each store needs 2 things from the hub: a token and a client certificate. On the hub host:
 
 ```sh
 docker compose exec hub-api python -m app.manage create-agent-token STORE-001
+./scripts/issue-agent-cert.sh STORE-001
 ```
 
-On the store's Docker host, copy the repo's `site-agent/`, `docker-compose.agent.yml` & `certs/ca.crt`, then set these in `.env`:
+The token is shown once & stored only as a SHA-256 hash. The script writes `certs/agents/STORE-001/` with `ca.crt`, `agent.crt` & `agent.key`; the certificate's CN is the site ID and it's valid for 397 days.
+
+On the store's Docker host, put `site-agent/` and `docker-compose.agent.yml` next to a `certs/` folder holding those 3 files, then set these in `.env`:
 
 ```sh
 SITE_ID=STORE-001
@@ -51,7 +54,11 @@ AGENT_API_TOKEN=<token from above>
 CAPTURE_INTERFACE=eth0
 ```
 
-Start it with `docker compose -f docker-compose.agent.yml up -d --build`. A token only works for its own `site_id`; a report for another store gets a 403. Revoke a store with `python -m app.manage revoke-agent-tokens STORE-001`.
+Start it with `docker compose -f docker-compose.agent.yml up -d --build`.
+
+Agents talk to nginx on port 8443, not to the hub directly; the hub has no published port. nginx checks the client certificate against the AEGIS CA and only forwards `/api/v1/ingest/passive` & `/api/v1/health`. With `AGENT_MTLS_REQUIRED=true` (the default in `.env.example`) the hub refuses a report unless the token, the certificate's CN and the report's `site_id` all name the same store. In testing: right certificate 200, another store's certificate 403, no certificate 403, a certificate from another CA rejected at the TLS handshake.
+
+To cut a store off, revoke its token with `python -m app.manage revoke-agent-tokens STORE-001`. The certificate alone gets nowhere without a live token.
 
 The hub certificate must name the DNS name the agents use. Pass it when creating certs, for example `HUB_DNS=hub.example.internal ./scripts/setup.sh`, or issue `certs/hub.crt` from your own internal CA.
 
@@ -84,7 +91,7 @@ Every login, failed login, bulk approval, alert status change, PCI export and ag
 ```sh
 cd hub && pip install -r requirements.txt && pytest -q          # hub tests (SQLite)
 cd site-agent && pip install -r requirements.txt pytest && pytest -q
-cd frontend && npm ci && npm run dev                            # proxies /api to https://localhost:8443
+cd frontend && npm ci && npm run dev   # proxies /api to a hub you run with uvicorn on https://localhost:8443
 ```
 
 CI (`.github/workflows/ci.yml`) runs the hub, agent & frontend checks, verifies the Alembic migrations match the models on Postgres 16, and builds all 3 images.

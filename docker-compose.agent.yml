@@ -14,5 +14,8 @@ services:
       HUB_API_URL: ${HUB_API_URL:-https://hub.internal.retail.local:8443}
       CAPTURE_INTERFACE: ${CAPTURE_INTERFACE:-eth0}
       HUB_CA_BUNDLE: /certs/ca.crt
+      AGENT_CERT_FILE: /certs/agent.crt
+      AGENT_KEY_FILE: /certs/agent.key
     volumes:
-      - ./certs/ca.crt:/certs/ca.crt:ro
+      # The folder made by scripts/issue-agent-cert.sh <SITE_ID>: ca.crt, agent.crt, agent.key
+      - ./certs:/certs:ro

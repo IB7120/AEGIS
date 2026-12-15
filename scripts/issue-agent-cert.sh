@@ -1,0 +1,31 @@
+#!/usr/bin/env sh
+# Issues a client certificate for one store agent, signed by the AEGIS CA in certs/.
+#
+#   ./scripts/issue-agent-cert.sh STORE-001
+#
+# Writes certs/agents/STORE-001/{ca.crt,agent.crt,agent.key}. Copy that folder to the
+# store's Docker host as ./certs next to docker-compose.agent.yml. The CN is the site ID,
+# and the hub refuses reports whose site_id doesn't match it.
+# To cut a store off, revoke its token: python -m app.manage revoke-agent-tokens STORE-001
+set -eu
+SITE="${1:?Usage: $0 <SITE_ID>}"
+case "$SITE" in *[!A-Za-z0-9._-]*) echo "SITE_ID may only contain letters, digits, . _ -" >&2; exit 1;; esac
+cd "$(dirname "$0")/.."
+[ -f certs/ca.key ] || { echo "No certs/ca.key. Run scripts/gen-dev-certs.sh (or setup.sh) first." >&2; exit 1; }
+OUT="certs/agents/$SITE"
+mkdir -p "$OUT"
+openssl req -newkey rsa:3072 -nodes -keyout "$OUT/agent.key" -out "$OUT/agent.csr" -subj "/CN=$SITE" 2>/dev/null
+cat > "$OUT/agent.ext" <<EXT
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=clientAuth
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid
+EXT
+openssl x509 -req -in "$OUT/agent.csr" -CA certs/ca.crt -CAkey certs/ca.key -CAcreateserial \
+  -days 397 -out "$OUT/agent.crt" -extfile "$OUT/agent.ext" 2>/dev/null
+rm -f "$OUT/agent.csr" "$OUT/agent.ext"
+cp certs/ca.crt "$OUT/ca.crt"
+# The agent container runs as root; keep the key readable only by the owner
+chmod 600 "$OUT/agent.key" && chmod 644 "$OUT/agent.crt" "$OUT/ca.crt"
+echo "Wrote $OUT (valid 397 days). Copy it to the store as ./certs"
