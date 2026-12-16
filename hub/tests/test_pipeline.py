@@ -196,13 +196,16 @@ def test_vendor_severity_floor():
     assert vendor_severity("low", 9.8) == "critical"
     assert vendor_severity(None, 7.5) == "high"
     assert vendor_severity(None, None) is None
-    # The demo's unfixed critical glibc issue: no KEV, no EPSS, criticality 13
+    # A brand-new critical issue with no KEV, no EPSS yet, criticality 13
     assert calculate_composite_risk_score(False, 0.0, False, 13, "critical")[1] == "HIGH"
     assert calculate_composite_risk_score(False, 0.0, False, 13, "high")[1] == "MEDIUM"
     assert calculate_composite_risk_score(False, 0.0, False, 13, "medium")[1] == "LOW"
     # A floor never lowers a severity, and only KEV/score reach CRITICAL
     assert calculate_composite_risk_score(True, 0.0, False, 5, "low")[1] == "CRITICAL"
     assert calculate_composite_risk_score(False, 0.0, False, 15, "critical")[1] != "CRITICAL"
+    # KEV forces CRITICAL, and the score comes up to the CRITICAL floor with it
+    # (real case: Looney Tunables on an internal POS box, 40 + 0.64*30 + 13 = 72)
+    assert calculate_composite_risk_score(True, 0.638, False, 13, "high") == (80.0, "CRITICAL")
 
 
 def test_alert_headline_from_real_feed_text():

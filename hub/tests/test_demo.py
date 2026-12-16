@@ -9,13 +9,14 @@ def test_seed_demo_runs_real_pipeline_and_clears(session_factory):
         result = demo.seed(db)
         assert result["assets"] == 11
         alerts = {a.cve_id: a for a in db.scalars(select(FleetAlert)).all()}
-        # KEV + internet-exposed head office server pushes 0001 to CRITICAL
-        assert alerts["DEMO-2026-0001"].severity == "CRITICAL"
-        assert alerts["DEMO-2026-0001"].in_cisa_kev
-        # unfixed low-priority glibc issue is recorded but never alerts; the critical one does
-        assert "DEMO-2026-0004" not in alerts
-        assert "DEMO-2026-0005" in alerts and not alerts["DEMO-2026-0005"].patch_available
-        assert db.scalars(select(Finding).where(Finding.cve_id == "DEMO-2026-0004")).first()
+        # Real CVEs, so the privacy proxy will let AI remediation run on them
+        assert all(c.startswith("CVE-") for c in alerts)
+        # Looney Tunables is in CISA KEV, which makes it CRITICAL
+        assert alerts["CVE-2023-4911"].severity == "CRITICAL"
+        assert alerts["CVE-2023-4911"].in_cisa_kev
+        # Ubuntu's unfixed negligible glibc issue is recorded but never alerts
+        assert "CVE-2016-20013" not in alerts
+        assert db.scalars(select(Finding).where(Finding.cve_id == "CVE-2016-20013")).first()
         # patched store 3 and ho-app-02 have no openssl finding
         patched = {a.id for a in db.scalars(select(Asset).where(Asset.hostname.in_(["boh-003", "ho-app-02"])))}
         assert not db.scalars(select(Finding).where(Finding.asset_id.in_(patched),
@@ -26,6 +27,8 @@ def test_seed_demo_runs_real_pipeline_and_clears(session_factory):
         assert not db.scalars(select(Asset)).first()
         assert not db.scalars(select(FleetAlert)).first()
         assert not db.scalars(select(Finding).where(Finding.status == FindingStatus.OPEN)).first()
+        # Seeding again after a clear works (real KEV/EPSS rows are kept, not re-added)
+        assert demo.seed(db)["alerts"] == 8
 
 
 def test_demo_pending_devices_have_profile(admin):
@@ -47,6 +50,8 @@ def test_demo_alerts_have_headlines_and_scores_match_tiers(session_factory):
         demo.seed(db)
         for a in db.scalars(select(FleetAlert)).all():
             assert a.headline and a.composite_risk_score >= TIER_MIN_SCORE[a.severity]
-        glibc = db.scalars(select(FleetAlert).where(FleetAlert.cve_id == "DEMO-2026-0005")).first()
-        assert glibc.severity == "HIGH" and glibc.composite_risk_score == 60.0
-        assert glibc.headline == "glibc: Unfixed critical issue in the dynamic loader (alerts even without a fix)"
+        # KEV on an internal POS box: 40 + 0.638*30 + 13 = 72, lifted to the CRITICAL floor
+        pos = db.scalars(select(FleetAlert).where(FleetAlert.cve_id == "CVE-2023-4911",
+                                                  FleetAlert.generic_asset_role == "POS Back-of-House System")).first()
+        assert pos.severity == "CRITICAL" and pos.composite_risk_score == 80.0
+        assert pos.headline.startswith("glibc: Looney Tunables: buffer overflow in the dynamic loader")
