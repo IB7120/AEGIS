@@ -48,6 +48,9 @@ def calculate_composite_risk_score(
 
     if score >= 80 or in_cisa_kev:
         severity = "CRITICAL"
+        # KEV forces CRITICAL even on an internal box with a middling EPSS; lift the
+        # number with it so the score and the tier never disagree
+        score = max(score, TIER_MIN_SCORE["CRITICAL"])
     elif score >= 60:
         severity = "HIGH"
     elif score >= 35:

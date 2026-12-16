@@ -18,7 +18,7 @@ The script does four things:
 3. Builds & starts 6 containers and waits until every healthcheck passes.
 4. Creates the first admin and prints its password once. It's never written to disk.
 
-Open https://localhost:3000 and sign in. The browser warns about the certificate until you trust `certs/ca.crt`. `--demo` loads 4 sample sites (all IDs start with `DEMO-`) so the dashboard has data before the first real scan. Remove them with `docker compose exec hub-api python -m app.manage clear-demo`.
+Open https://localhost:3000 and sign in. The browser warns about the certificate until you trust `certs/ca.crt`. `--demo` loads 4 sample sites (all site IDs start with `DEMO-`) with real, public Ubuntu CVEs, so the dashboard has data before the first real scan and AI remediation, if configured, works on it too. Remove them with `docker compose exec hub-api python -m app.manage clear-demo`.
 
 **On Windows**, run the script from Git Bash with Docker Desktop running. `.gitattributes` keeps the scripts in Linux line endings. If you cloned before that file existed, refresh your checkout once with `git rm -r -q --cached . && git reset -q --hard`.
 
