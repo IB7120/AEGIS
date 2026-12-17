@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Test fixture written for AEGIS, shaped like a WordPress security-news feed. Not real articles. -->
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Example Security News</title>
+    <link>https://news.example.com/</link>
+    <item>
+      <title>Attackers scan for unpatched OpenSSH servers hit by regreSSHion (CVE-2024-6387)</title>
+      <link>https://news.example.com/2026/12/openssh-regresshion-scans/</link>
+      <guid isPermaLink="false">https://news.example.com/?p=1001</guid>
+      <pubDate>Wed, 16 Dec 2026 22:15:00 +0000</pubDate>
+      <description><![CDATA[<p>Honeypots logged a jump in probes for <b>sshd</b> builds vulnerable to CVE-2024-6387 &amp; related bugs.</p>]]></description>
+    </item>
+    <item>
+      <title>Cisco fixes AnyConnect flaw in Meraki MX appliances</title>
+      <link>https://news.example.com/2026/12/meraki-mx-anyconnect/</link>
+      <guid isPermaLink="false">https://news.example.com/?p=1002</guid>
+      <pubDate>Wed, 16 Dec 2026 18:00:00 +0000</pubDate>
+      <description>Cisco says Meraki MX firmware before the fixed release can be crashed remotely.</description>
+    </item>
+    <item>
+      <title>Phishing kit targets airline loyalty accounts</title>
+      <link>javascript:alert(document.cookie)</link>
+      <guid isPermaLink="false">https://news.example.com/?p=1003</guid>
+      <pubDate>Tue, 15 Dec 2026 09:30:00 +0000</pubDate>
+      <description>No CVE here, and nothing the fleet runs.</description>
+    </item>
+    <item>
+      <title>Old story that should be pruned</title>
+      <link>https://news.example.com/2025/01/old/</link>
+      <guid isPermaLink="false">https://news.example.com/?p=1</guid>
+      <pubDate>Mon, 06 Jan 2025 09:30:00 +0000</pubDate>
+      <description>Too old to keep.</description>
+    </item>
+  </channel>
+</rss>

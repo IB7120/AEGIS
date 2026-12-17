@@ -21,6 +21,7 @@ if config.config_file_name is not None:
 from app.config import settings
 from app.database import Base
 import app.overwatch.models  # noqa: F401  (registers vendor_devices)
+import app.news.models  # noqa: F401  (registers news_items, news_sources)
 
 # configparser treats % as interpolation, so escape it in passwords
 config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
