@@ -114,6 +114,12 @@ class Settings(BaseSettings):
                                                "Network device", "Printer"]
     quarantine_protected_macs: List[str] = []
 
+    # Vulnerability news tab. Feeds are read every 30 minutes by the beat schedule.
+    # Comma-separated source IDs to skip, e.g. "krebs,thehackernews". IDs are in app/news/feeds.py.
+    news_disabled_sources: str = ""
+    # Items older than this drop off the tab and out of the database
+    news_keep_days: int = 45
+
     model_config = SettingsConfigDict(env_file=".env")
 
 

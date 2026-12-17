@@ -1,7 +1,7 @@
 """quarantine: trigger column and DRY_RUN status
 
 Revision ID: b5d2f0a8c613
-Revises: a3c1e9d2b7f4
+Revises: c5d2e8a41f6b
 Create Date: 2026-12-17 05:20:00
 """
 from typing import Sequence, Union
@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = 'b5d2f0a8c613'
-down_revision: Union[str, Sequence[str], None] = 'a3c1e9d2b7f4'
+down_revision: Union[str, Sequence[str], None] = 'c5d2e8a41f6b'
 branch_labels = None
 depends_on = None
 

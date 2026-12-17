@@ -40,6 +40,11 @@ celery.conf.beat_schedule = {
         "task": "app.celery_app.quarantine_sweep",
         "schedule": crontab(minute="*/2"),
     },
+    "news-refresh": {
+        # Vulnerability news tab: government, vendor and press feeds, every 30 minutes
+        "task": "app.celery_app.refresh_news",
+        "schedule": crontab(minute="*/30"),
+    },
     "daily-digest": {
         "task": "app.celery_app.send_daily_digest",
         "schedule": crontab(minute=0, hour=7),
@@ -243,6 +248,17 @@ def quarantine_sweep() -> int:
     """Every 2 minutes: unapproved devices on business VLANs and KEV-flagged devices."""
     with _session() as db, _http() as client:
         return _quarantine_pass(db, client)
+
+
+@celery.task
+def refresh_news() -> dict:
+    from app.news import feeds
+
+    with _session() as db, _http() as client:
+        result = feeds.refresh(db, client)
+        db.commit()
+    log.info("News feeds read: %s", result)
+    return result
 
 
 @celery.task

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test fixture written for AEGIS, shaped like a government advisory Atom feed. Not a real advisory. -->
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Example Government Alerts</title>
+  <id>urn:example:alerts</id>
+  <updated>2026-12-16T23:00:00Z</updated>
+  <entry>
+    <title>Critical vulnerability in glibc affecting Linux systems</title>
+    <id>urn:example:alerts:2026-77</id>
+    <link rel="alternate" href="https://alerts.example.gov/2026-77"/>
+    <link rel="enclosure" href="https://alerts.example.gov/2026-77.pdf"/>
+    <updated>2026-12-16T23:00:00Z</updated>
+    <summary type="html">&lt;p&gt;Patch CVE-2023-4911 now. It is on the KEV list.&lt;/p&gt;</summary>
+  </entry>
+</feed>
