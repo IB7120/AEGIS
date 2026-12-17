@@ -1,7 +1,7 @@
 """meraki networks and quarantine requests
 
 Revision ID: a3c1e9d2b7f4
-Revises: f8478f104cc6
+Revises: a7c3e91f0b12
 Create Date: 2026-12-17 04:40:00
 """
 from typing import Sequence, Union
@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = 'a3c1e9d2b7f4'
-down_revision: Union[str, Sequence[str], None] = 'f8478f104cc6'
+down_revision: Union[str, Sequence[str], None] = 'a7c3e91f0b12'
 branch_labels = None
 depends_on = None
 

@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.database import (Advisory, ApprovalStatus, Asset, AssetRole, CveIntel, FleetAlert,
                           Finding, MerakiNetwork, QuarantineRequest)
 from app.meraki.service import MERAKI_OS_PREFIX, firmware_cpe, propose_for_kev
+from app.overwatch import demo as overwatch_demo
 from app.pipeline import match_asset, rebuild_alerts, record_findings
 
 DEMO_PREFIX = "DEMO-"
@@ -93,6 +94,10 @@ def _asset(site, n, role, status, ip, mac=None, **kw) -> Asset:
 
 def seed(db: Session) -> dict:
     if db.scalars(select(Asset).where(Asset.site_id.like(f"{DEMO_PREFIX}%"))).first():
+        # An install seeded before overwatch existed still gets the vendor records
+        added = overwatch_demo.seed(db)
+        if "skipped" not in added:
+            return {"skipped": "demo data already present", "overwatch": added}
         return {"skipped": "demo data already present"}
 
     for cve, pkg, fixed, prio, summary in ADVISORIES:
@@ -149,11 +154,13 @@ def seed(db: Session) -> dict:
     alerts = rebuild_alerts(db)
     proposed = propose_for_kev(db)
     db.commit()
+    overwatch = overwatch_demo.seed(db)
     return {"sites": len(SITES), "assets": len(assets), "findings": findings, "alerts": len(alerts),
-            "quarantine_proposed": proposed}
+            "quarantine_proposed": proposed, "overwatch": overwatch}
 
 
 def clear(db: Session) -> dict:
+    overwatch_demo.clear(db)
     demo_assets = select(Asset.id).where(Asset.site_id.like(f"{DEMO_PREFIX}%"))
     f = db.execute(delete(Finding).where(Finding.asset_id.in_(demo_assets))).rowcount
     db.execute(delete(QuarantineRequest).where(QuarantineRequest.site_id.like(f"{DEMO_PREFIX}%")))
