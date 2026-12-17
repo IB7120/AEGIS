@@ -104,9 +104,9 @@ def sync_devices(db: Session, client: MerakiClient, org_id: str) -> dict:
 
 
 def run_sync(db: Session) -> dict:
-    if not (settings.meraki_api_key and settings.meraki_org_id):
+    if not (settings.meraki_read_key and settings.meraki_org_id):
         return {"skipped": "MERAKI_API_KEY / MERAKI_ORG_ID not set"}
-    client = MerakiClient(settings.meraki_api_key, settings.meraki_base_url)
+    client = MerakiClient(settings.meraki_read_key, settings.meraki_base_url)
     return sync_devices(db, client, settings.meraki_org_id)
 
 
@@ -161,7 +161,7 @@ def approve(db: Session, req: QuarantineRequest, actor: str, client: Optional[Me
         try:
             if req.network_id is None:
                 raise MerakiError(f"no Meraki network known for site {req.site_id}; run the Meraki sync")
-            client = client or MerakiClient(settings.meraki_api_key, settings.meraki_base_url)
+            client = client or MerakiClient(settings.meraki_write_key, settings.meraki_base_url)
             answer = client.set_client_policy(req.network_id, req.mac_address, policy, gp)
             req.status = QuarantineStatus.APPLIED
             req.result = f"Meraki set devicePolicy={answer.get('devicePolicy', policy)}"
@@ -187,7 +187,7 @@ def release(db: Session, req: QuarantineRequest, actor: str, client: Optional[Me
         raise ValueError(f"request is {req.status.value}; only applied or failed requests can be released")
     if req.status == QuarantineStatus.APPLIED and not req.site_id.startswith(DEMO_PREFIX):
         try:
-            client = client or MerakiClient(settings.meraki_api_key, settings.meraki_base_url)
+            client = client or MerakiClient(settings.meraki_write_key, settings.meraki_base_url)
             client.set_client_policy(req.network_id, req.mac_address, "Normal")
         except MerakiError as e:
             audit(db, actor, "quarantine_release_failed", f"asset:{req.asset_id}", client_ip,
@@ -393,7 +393,7 @@ def run_auto_quarantine(db: Session, client: Optional[MerakiClient] = None) -> d
 
 def notify_quarantine(client, events: list[tuple[str, str]]) -> int:
     """Teams/Slack for every event; PagerDuty for blocks, failures and approvals it needs."""
-    from app.alerts.dispatch import PAGERDUTY_URL, _post, teams_payload
+    from app.alerts.dispatch import PAGERDUTY_URL, _post, slack_text, teams_payload
     if not events:
         return 0
     lines = [text for _, text in events]
@@ -401,7 +401,7 @@ def notify_quarantine(client, events: list[tuple[str, str]]) -> int:
     if settings.teams_webhook_url:
         sent += _post(client, settings.teams_webhook_url, teams_payload(lines, "AEGIS: quarantine"), "Teams")
     if settings.slack_webhook_url:
-        sent += _post(client, settings.slack_webhook_url, {"text": "*AEGIS quarantine*\n" + "\n".join(lines)}, "Slack")
+        sent += _post(client, settings.slack_webhook_url, slack_text("*AEGIS quarantine*", lines), "Slack")
     if settings.pagerduty_routing_key:
         for level, text in events:
             if level == "urgent":

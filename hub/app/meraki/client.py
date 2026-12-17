@@ -8,6 +8,7 @@ Paging follows the Link: rel=next header. A 429 waits for Retry-After, as Meraki
 """
 import time
 from typing import Iterator, Optional
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -21,7 +22,13 @@ class MerakiClient:
                  http: Optional[httpx.Client] = None, max_retries: int = 3):
         if not api_key:
             raise MerakiError("MERAKI_API_KEY is not set")
+        if urlsplit(base_url).scheme != "https":
+            raise MerakiError("MERAKI_BASE_URL must be https: the API key travels in every request")
         self.base_url = base_url.rstrip("/")
+        host = urlsplit(self.base_url).hostname or ""
+        # api.meraki.com pages onward to shard hosts such as n123.meraki.com; allow the same
+        # registered domain, nothing else
+        self._domain = ".".join(host.split(".")[-2:])
         self.http = http or httpx.Client(timeout=30)
         self.headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
         self.max_retries = max_retries
@@ -39,6 +46,11 @@ class MerakiClient:
             return r
         raise MerakiError("Meraki rate limit: retries used up")
 
+    def _trusted(self, url: str) -> bool:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        return parts.scheme == "https" and (host == self._domain or host.endswith("." + self._domain))
+
     def _pages(self, path: str, params: dict) -> Iterator[dict]:
         r = self._request("GET", path, params=params)
         while True:
@@ -46,6 +58,10 @@ class MerakiClient:
             nxt = r.links.get("next", {}).get("url")
             if not nxt:
                 return
+            # The Link header comes from the response. Following it to any other host would
+            # hand that host the API key in the Authorization header.
+            if not self._trusted(nxt):
+                raise MerakiError(f"Refusing to follow a paging link off {self._domain}: {urlsplit(nxt).hostname}")
             r = self._request("GET", nxt)
 
     def networks(self, org_id: str) -> list[dict]:

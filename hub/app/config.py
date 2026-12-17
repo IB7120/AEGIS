@@ -93,6 +93,19 @@ class Settings(BaseSettings):
     # Cisco Meraki Dashboard API. Empty key = Meraki sync and quarantine are off.
     # Read-only work (firmware sync) only needs an org read-only key; quarantine needs write.
     meraki_api_key: str = ""
+    # Better: two keys from two Meraki admin accounts. The read key (org read-only) does the
+    # firmware sync; the write key (network-level full access to store networks only) is used
+    # for nothing but quarantine. Either one empty falls back to MERAKI_API_KEY.
+    meraki_read_api_key: str = ""
+    meraki_write_api_key: str = ""
+
+    @property
+    def meraki_read_key(self) -> str:
+        return self.meraki_read_api_key or self.meraki_api_key
+
+    @property
+    def meraki_write_key(self) -> str:
+        return self.meraki_write_api_key or self.meraki_api_key
     meraki_org_id: str = ""
     meraki_base_url: str = "https://api.meraki.com/api/v1"
     # Network name -> AEGIS site ID is the default; this JSON maps network IDs explicitly

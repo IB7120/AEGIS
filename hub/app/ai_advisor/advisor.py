@@ -13,6 +13,34 @@ MD_LINK_RE = re.compile(r"\[([^\]]*)\]\((?:https?:)?//[^\)]+\)")  # keep the tex
 BARE_URL_RE = re.compile(r"https?://\S+")
 
 
+# Advice that downloads & runs code, or switches off a security control, is the payload a
+# poisoned advisory would aim for. NVD & OSV text reaches the prompt, & anyone can file a
+# GitHub advisory that OSV imports, so these patterns are refused whatever the model says.
+DANGEROUS_RE = re.compile(
+    r"(?:curl|wget|fetch|iwr|irm|invoke-webrequest|invoke-restmethod|certutil|bitsadmin)\b[^\n]*\|\s*"
+    r"(?:sudo\s+)?(?:ba|z|da|k)?sh\b"
+    r"|(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n]*\|\s*(?:iex|invoke-expression|python3?|perl|ruby|node)\b"
+    r"|\b(?:iex|invoke-expression)\b"
+    r"|powershell(?:\.exe)?\s+[^\n]*-(?:e|enc|encodedcommand)\s"
+    r"|base64\s+(?:-d|--decode)[^\n]*\|\s*(?:ba)?sh\b"
+    r"|\brm\s+-[a-z]*r[a-z]*f?\s+/(?:\s|$)"
+    r"|\bchmod\s+(?:-R\s+)?777\b"
+    r"|\bsetenforce\s+0\b|\bufw\s+disable\b|\biptables\s+-F\b"
+    r"|set-mppreference\b[^\n]*-disable|\bnetsh\s+advfirewall\s+set\s+\w+\s+state\s+off"
+    r"|\bsentinelctl\b[^\n]*\b(?:unload|disable|uninstall)"
+    r"|\bbash\s+-i\b|/dev/tcp/|\bnc\b[^\n]*\s-e\s",
+    re.IGNORECASE,
+)
+REMOVED_STEP = ("[Step removed by AEGIS: it would download and run code, or switch off a security "
+                "control. Follow the vendor advisory instead.]")
+# The prompt fences advisory text in this tag; advisory text must not be able to close it early
+_FENCE_RE = re.compile(r"</?\s*untrusted_advisory_data\s*>", re.IGNORECASE)
+
+
+def is_dangerous(text: str) -> bool:
+    return bool(DANGEROUS_RE.search(text or ""))
+
+
 def sanitize_untrusted_text(text: str) -> str:
     """For prose fields shown in the dashboard and emails."""
     cleaned = SCRIPT_BLOCK_RE.sub("", text)
@@ -60,7 +88,13 @@ class GroundedRemediationOutput(BaseModel):
     @field_validator("remediation_steps")
     @classmethod
     def strip_steps_markup(cls, steps: List[str]) -> List[str]:
-        return [sanitize_untrusted_text(s) for s in steps]
+        return [REMOVED_STEP if is_dangerous(s) else sanitize_untrusted_text(s) for s in steps]
+
+    @field_validator("draft_script")
+    @classmethod
+    def drop_dangerous_script(cls, v: Optional[DraftScript]) -> Optional[DraftScript]:
+        # A script with one bad line isn't worth editing around: drop it, the steps remain
+        return None if v is not None and is_dangerous(v.content) else v
 
 
 class SydneyAIAdvisor:
@@ -128,7 +162,7 @@ class SydneyAIAdvisor:
             f"CVE: {req.cve_id}\n"
             f"Patch Available: {req.patch_available}\n"
             "<untrusted_advisory_data>\n"
-            f"{req.public_advisory_text}\n"
+            f"{_FENCE_RE.sub('[tag removed]', req.public_advisory_text)}\n"
             "</untrusted_advisory_data>"
         )
 
