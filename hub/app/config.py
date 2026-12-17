@@ -106,13 +106,26 @@ class Settings(BaseSettings):
     # Unapproved phones/laptops go to this group policy (e.g. guest internet only) instead of
     # Blocked. Empty = the quarantine policy above.
     meraki_guest_group_policy_id: str = ""
+    # Daily automatic-block budgets. KEV blocks hit approved business devices, so they get the
+    # small budget; unapproved devices on a restricted VLAN get their own, so a few junk MACs
+    # can't use up the budget a real intrusion needs.
     quarantine_auto_store_daily_max: int = 2
+    quarantine_auto_rogue_store_daily_max: int = 5
     quarantine_auto_fleet_daily_max: int = 10
     # Never blocked automatically (still alerted and queued for approval)
     quarantine_protected_roles: List[str] = ["POS Back-of-House System", "Head Office Server", "Store Router"]
-    quarantine_protected_classes: List[str] = ["Payment terminal", "POS device (from hostname)",
-                                               "Network device", "Printer"]
+    # Classes come from the MAC vendor prefix. A device's hostname is never a reason to protect
+    # it: anyone can name a laptop "TILL-03". Approve real tills, or list their MACs below.
+    quarantine_protected_classes: List[str] = ["Payment terminal", "Network device", "Printer"]
     quarantine_protected_macs: List[str] = []
+
+    # An approved device's scan target only moves to a new IP after the new IP has been reported
+    # for this long and the old one has gone quiet. A MAC answering on two IPs is a conflict.
+    ip_move_confirm_minutes: int = 10
+    # Automatic quarantine waits for an admin on devices whose IP moved or conflicted this recently
+    ip_move_quarantine_hold_hours: int = 24
+    # New devices one store may add per hour; more is a flood from a stolen agent or a MAC spoofer
+    ingest_new_devices_per_site_hour: int = 300
 
     # Vulnerability news tab. Feeds are read every 30 minutes by the beat schedule.
     # Comma-separated source IDs to skip, e.g. "krebs,thehackernews". IDs are in app/news/feeds.py.

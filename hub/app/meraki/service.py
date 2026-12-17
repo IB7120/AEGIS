@@ -95,6 +95,7 @@ def sync_devices(db: Session, client: MerakiClient, org_id: str) -> dict:
         asset.status = ApprovalStatus.APPROVED
         asset.auth_scan_eligible = False
         asset.cpes = [cpe] if cpe else []
+        asset.banner_cpes = []     # from Meraki's own inventory, not a banner
         asset.last_seen = now
         asset.last_scan_at = now
         asset.last_scan_error = None if cpe else f"firmware not readable: {d.get('firmware')!r}"
@@ -222,18 +223,52 @@ def protected_reason(asset: Asset) -> Optional[str]:
     if role in settings.quarantine_protected_roles:
         return f"protected role: {role}"
     cls = profile(asset)["device_class"]
-    if cls in settings.quarantine_protected_classes:
-        return f"protected device type: {cls}"
+    # The hostname is whatever the device announced over DHCP, so it never earns protection,
+    # even if an old .env still lists this class
+    if cls in settings.quarantine_protected_classes and cls != HOSTNAME_ONLY_CLASS:
+        return f"protected device type: {cls} (going by its MAC vendor prefix)"
     return None
+
+
+HOSTNAME_ONLY_CLASS = "POS device (from hostname)"
+
+
+def hold_reason(db: Session, asset: Asset, trigger: str, cves: list[str]) -> Optional[str]:
+    """Why an automatic block must wait for an admin even though the device isn't protected."""
+    hold = timedelta(hours=settings.ip_move_quarantine_hold_hours)
+    now = datetime.now(timezone.utc)
+    for when, what in ((asset.ip_conflict_at, "its MAC answered on two IPs"),
+                       (asset.ip_changed_at, "its IP changed")):
+        if when is not None and now - _aware(when) < hold:
+            return f"{what} in the last {settings.ip_move_quarantine_hold_hours} h, so the evidence may be a spoofer's"
+    if trigger == "kev" and cves and not strong_kev_cves(db, asset, cves):
+        return "the only evidence is a network service banner, which whoever holds the IP controls"
+    return None
+
+
+def strong_kev_cves(db: Session, asset: Asset, cves: list[str]) -> list[str]:
+    """KEV CVEs backed by something other than an nmap banner: an installed package from a
+    credentialed scan, a Windows build, SNMPv3 or the Meraki inventory."""
+    from app.vuln_engine.cpe import parse_cpe
+
+    def key(c: str) -> str:
+        p = parse_cpe(c)
+        return p.to_23() if p else c
+
+    banner = {key(c) for c in (asset.banner_cpes or [])}
+    rows = db.scalars(select(Finding).where(
+        Finding.asset_id == asset.id, Finding.cve_id.in_(cves), Finding.status == FindingStatus.OPEN)).all()
+    return sorted({f.cve_id for f in rows
+                   if not (f.package_or_cpe.startswith("cpe:") and key(f.package_or_cpe) in banner)})
 
 
 def _since(hours: int = 24) -> datetime:
     return datetime.now(timezone.utc) - timedelta(hours=hours)
 
 
-def _auto_used(db: Session, site_id: Optional[str] = None) -> int:
+def _auto_used(db: Session, site_id: Optional[str] = None, trigger: Optional[str] = None) -> int:
     q = select(func.count(QuarantineRequest.id)).where(
-        QuarantineRequest.trigger.in_(AUTO_TRIGGERS),
+        QuarantineRequest.trigger.in_([trigger] if trigger else AUTO_TRIGGERS),
         QuarantineRequest.requested_by == AUTO_ACTOR,
         QuarantineRequest.status.in_([QuarantineStatus.APPLIED, QuarantineStatus.DRY_RUN,
                                       QuarantineStatus.FAILED, QuarantineStatus.RELEASED]),
@@ -314,13 +349,15 @@ def run_auto_quarantine(db: Session, client: Optional[MerakiClient] = None) -> d
         if _already_handled(db, asset, trigger, cves):
             continue
         name = f"{asset.hostname or asset.mac_address} ({asset.ip_address}) at {asset.site_id}"
-        protected = protected_reason(asset)
+        protected = protected_reason(asset) or hold_reason(db, asset, trigger, cves)
         capped = None
         if mode != "off" and not protected:
+            store_max = (settings.quarantine_auto_rogue_store_daily_max if trigger == "rogue"
+                         else settings.quarantine_auto_store_daily_max)
             if _auto_used(db) >= fleet_max:
                 capped = f"fleet limit of {fleet_max} automatic blocks in 24 h reached"
-            elif _auto_used(db, asset.site_id) >= settings.quarantine_auto_store_daily_max:
-                capped = f"store limit of {settings.quarantine_auto_store_daily_max} automatic blocks in 24 h reached"
+            elif _auto_used(db, asset.site_id, trigger) >= store_max:
+                capped = f"store limit of {store_max} automatic {trigger} blocks in 24 h reached"
         if mode == "off" or protected or capped:
             req = request_quarantine(db, asset, reason + (f". Not blocked automatically: {protected or capped}"
                                                           if protected or capped else ""), AUTO_ACTOR, cves)

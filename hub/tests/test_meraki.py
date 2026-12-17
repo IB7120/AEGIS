@@ -225,7 +225,7 @@ def test_payment_terminal_and_pos_never_blocked_automatically(session_factory, a
 
 
 def test_store_limit_falls_back_to_approval(session_factory, auto):
-    auto("live", quarantine_auto_store_daily_max=2)
+    auto("live", quarantine_auto_rogue_store_daily_max=2)
     fake = FakeMeraki()
     with session_factory() as db:
         db.add(MerakiNetwork(network_id="N_1", org_id="O", name="STORE-042", site_id="STORE-042"))

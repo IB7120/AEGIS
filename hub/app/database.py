@@ -73,6 +73,15 @@ class Asset(Base):
     open_ports = Column(JSON, default=list)
     last_scan_at = Column(DateTime(timezone=True), nullable=True)
     last_scan_error = Column(Text, nullable=True)
+    # CPEs that only came from an nmap service banner. Anyone who takes over the asset's IP
+    # controls the banner, so these never justify an automatic quarantine on their own.
+    banner_cpes = Column(JSON, default=list)
+    # IP moves on approved assets wait for confirmation (see main._merge_ip)
+    ip_seen_at = Column(DateTime(timezone=True), nullable=True)        # current IP last reported
+    pending_ip = Column(String(45), nullable=True)                     # new IP waiting to be confirmed
+    pending_ip_since = Column(DateTime(timezone=True), nullable=True)
+    ip_changed_at = Column(DateTime(timezone=True), nullable=True)     # last confirmed move
+    ip_conflict_at = Column(DateTime(timezone=True), nullable=True)    # MAC seen at two IPs at once
     first_seen = Column(DateTime(timezone=True), default=_utcnow)
     last_seen = Column(DateTime(timezone=True), default=_utcnow)
 
