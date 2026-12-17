@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ago, getJson, postJson, Unauthorized, type Asset, type QuarantineRequest, type QuarantineStatus } from "../api";
+import { ago, getJson, postJson, Unauthorized, type Asset, type QuarantineRequest, type QuarantineSettings, type QuarantineStatus } from "../api";
 import type { Fleet } from "../fleet";
 import { href, hrefQ } from "../router";
 import { Button, EmptyState, PageHeader, Panel, Tag, td, th } from "../components/ui";
@@ -10,6 +10,7 @@ const STATUS_STYLE: Record<QuarantineStatus, string> = {
   FAILED: "border-sev-critical/60 text-sev-critical",
   REJECTED: "border-line-strong text-ink-faint",
   RELEASED: "border-line-strong text-ink-muted",
+  DRY_RUN: "border-sev-medium/60 text-sev-medium",
 };
 
 const STATUS_LABEL: Record<QuarantineStatus, string> = {
@@ -18,7 +19,16 @@ const STATUS_LABEL: Record<QuarantineStatus, string> = {
   FAILED: "Meraki call failed",
   REJECTED: "Rejected",
   RELEASED: "Released",
+  DRY_RUN: "Would have blocked",
 };
+
+const MODE_TEXT: Record<QuarantineSettings["auto_mode"], string> = {
+  live: "Automatic blocking is ON. AEGIS blocks unapproved devices on business VLANs and devices with actively exploited flaws without waiting. Payment gear, POS, servers and network gear are never blocked automatically; they wait here for approval and page someone.",
+  dry_run: "Automatic blocking is in DRY RUN. AEGIS records what it would have blocked and sends nothing to Meraki. Set QUARANTINE_AUTO_MODE=live in .env to turn blocking on.",
+  off: "Automatic blocking is OFF. Every block waits for an admin here.",
+};
+
+const BY_LABEL: Record<string, string> = { "aegis": "Proposed by AEGIS", "aegis-auto": "AEGIS (automatic)" };
 
 function StatusTag({ status }: { status: QuarantineStatus }) {
   return <span className={`inline-block whitespace-nowrap border px-1.5 py-0.5 text-[11px] font-semibold ${STATUS_STYLE[status]}`}>{STATUS_LABEL[status]}</span>;
@@ -65,6 +75,11 @@ export default function Quarantine({ fleet }: { fleet: Fleet }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  const [mode, setMode] = useState<QuarantineSettings | null>(null);
+
+  useEffect(() => {
+    getJson<QuarantineSettings>("/api/v1/meraki/status").then(setMode).catch(() => setMode(null));
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -101,7 +116,9 @@ export default function Quarantine({ fleet }: { fleet: Fleet }) {
               ))}
             </td>
             <td className={`${td} whitespace-nowrap text-xs text-ink-muted`} title={r.requested_at}>
-              {r.requested_by === "aegis" ? <Tag>Proposed by AEGIS</Tag> : r.requested_by}<div>{ago(r.requested_at)}</div>
+              {BY_LABEL[r.requested_by] ? <Tag>{BY_LABEL[r.requested_by]}</Tag> : r.requested_by}
+              {r.trigger && r.trigger !== "manual" && <span className="ml-1 uppercase">{r.trigger === "kev" ? "KEV" : "Unapproved device"}</span>}
+              <div>{ago(r.requested_at)}</div>
             </td>
             <td className={`${td} text-xs text-ink-muted`}>
               {r.decided_by ? <>{r.decided_by}, {ago(r.decided_at)}{r.policy && <div>Policy: {r.policy}</div>}</> : "Nothing sent to Meraki yet"}
@@ -117,7 +134,13 @@ export default function Quarantine({ fleet }: { fleet: Fleet }) {
   return (
     <>
       <PageHeader title="Quarantine"
-        subtitle="AEGIS proposes, an administrator decides. Nothing reaches the Meraki network until a request is approved here." />
+        subtitle="Devices cut off through Meraki, and the requests waiting for an admin." />
+      {mode && (
+        <p className={`mb-4 border-l-2 px-3 py-2 text-sm ${mode.auto_mode === "live" ? "border-sev-high bg-sev-high/10" : "border-line-strong bg-panel-2"}`}>
+          {MODE_TEXT[mode.auto_mode]} Limits: {mode.store_daily_max} automatic blocks per store and {mode.fleet_daily_max} across the fleet per 24 hours; past that, requests wait for approval.
+          {mode.rogue_vlans.length ? ` Business VLANs watched: ${mode.rogue_vlans.join(", ")}.` : " No business VLANs set (QUARANTINE_ROGUE_VLANS), so unapproved devices aren't blocked yet."}
+        </p>
+      )}
       {error && <p role="alert" className="mb-4 border-l-2 border-sev-critical bg-sev-critical/10 px-3 py-2 text-sm">Couldn't load requests: {error}</p>}
       {notice && <p role="status" className="mb-4 border-l-2 border-accent bg-panel-2 px-3 py-2 text-sm">{notice}</p>}
       {rows === null ? <p className="text-sm text-ink-faint">Loading…</p> : rows.length === 0 ? (

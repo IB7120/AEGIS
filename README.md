@@ -114,12 +114,27 @@ into a CPE (`wireless-29-5-1` becomes `cpe:2.3:o:cisco:meraki_mr_firmware:29.5.1
 approved asset at the site its network maps to. NVD ranges for those CPEs are fetched in the same run,
 so MX, MS and MR firmware is matched like any other device. Meraki gear is never nmap- or SSH-scanned.
 
-Quarantine works on client devices, not on the Meraki gear itself. A request comes from the store page
-(**Quarantine…** on an approved device) or from the nightly cycle, which proposes one for every device
-with an open CISA KEV finding. Requests wait on the **Quarantine** page. Only when an admin approves
-one does the hub call `PUT /networks/{net}/clients/{mac}/policy` with `Blocked`, or with
-`MERAKI_QUARANTINE_GROUP_POLICY_ID` if set. **Release** sets the policy back to `Normal`. Every request,
-decision and release goes to the audit log. Sites starting `DEMO-` never call Meraki.
+Quarantine works on client devices, not on the Meraki gear itself. Every 2 minutes the hub looks
+for two kinds of device: an unapproved device on a business VLAN (`QUARANTINE_ROGUE_VLANS`), and an
+approved device with an open CISA KEV finding. What happens next depends on `QUARANTINE_AUTO_MODE`:
+
+| Mode | What it does |
+|---|---|
+| `off` | Files a request on the **Quarantine** page; nothing happens until an admin approves |
+| `dry_run` (default) | Records "would have blocked" and alerts; nothing is sent to Meraki |
+| `live` | Calls `PUT /networks/{net}/clients/{mac}/policy` straight away and pages via Teams/Slack/PagerDuty |
+
+In every mode, payment terminals, POS back-of-house boxes, head office servers, printers, Meraki gear and
+any MAC in `QUARANTINE_PROTECTED_MACS` are never blocked automatically. They get a request that waits for an
+admin, plus an urgent alert. After 2 automatic blocks at one store or 10 across the fleet in 24 hours, the
+rest fall back to approval, because a burst like that usually means a bad rule. Unapproved phones go to
+`MERAKI_GUEST_GROUP_POLICY_ID` when set; everything else gets `MERAKI_QUARANTINE_GROUP_POLICY_ID` or
+`Blocked`. **Release** on the Quarantine page sets the policy back to `Normal`, and AEGIS won't block a
+released or rejected device again for the same reason. An admin can still request a block from a
+device's store page. Every request, block, decision and release goes to the audit log. Sites starting
+`DEMO-` never call Meraki.
+
+Run a week in `dry_run` and read the "would have blocked" list before switching to `live`.
 
 Before relying on it at a real store, approve one request against a test client and check the client's
 policy in the Meraki dashboard. Client policies apply where the MX or MR sees the client; a device on

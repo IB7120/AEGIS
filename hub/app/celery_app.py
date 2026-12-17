@@ -35,6 +35,11 @@ celery.conf.beat_schedule = {
         "task": "app.celery_app.refresh_kev_and_realert",
         "schedule": crontab(minute=20, hour="7-19/2"),
     },
+    "quarantine-sweep": {
+        # Store agents report new devices all day; don't wait for the nightly cycle
+        "task": "app.celery_app.quarantine_sweep",
+        "schedule": crontab(minute="*/2"),
+    },
     "daily-digest": {
         "task": "app.celery_app.send_daily_digest",
         "schedule": crontab(minute=0, hour=7),
@@ -184,9 +189,7 @@ def evaluate_and_alert() -> dict:
             db.rollback()
         changes = pipeline.rebuild_alerts(db)
         db.commit()
-        from app.meraki.service import propose_for_kev
-        proposed = propose_for_kev(db)     # proposals only; an admin approves each one
-        db.commit()
+        proposed = _quarantine_pass(db, client)
         sent = notify_changes(db, changes, client)
         db.commit()
         for alert, _ in changes:
@@ -220,12 +223,26 @@ def refresh_kev_and_realert() -> dict:
         db.commit()
         changes = pipeline.rebuild_alerts(db)
         db.commit()
-        from app.meraki.service import propose_for_kev
-        proposed = propose_for_kev(db)     # proposals only; an admin approves each one
-        db.commit()
+        proposed = _quarantine_pass(db, client)
         sent = notify_changes(db, changes, client)
         db.commit()
     return {"alert_changes": len(changes), "notifications": sent, "quarantine_proposed": proposed}
+
+
+def _quarantine_pass(db, client) -> int:
+    """Quarantine pass per QUARANTINE_AUTO_MODE (off / dry_run / live), then alerts."""
+    from app.meraki.service import notify_quarantine, run_auto_quarantine
+    result = run_auto_quarantine(db)
+    db.commit()
+    notify_quarantine(client, result["events"])
+    return result["blocked"] + result["dry_run"] + result["proposed"]
+
+
+@celery.task
+def quarantine_sweep() -> int:
+    """Every 2 minutes: unapproved devices on business VLANs and KEV-flagged devices."""
+    with _session() as db, _http() as client:
+        return _quarantine_pass(db, client)
 
 
 @celery.task

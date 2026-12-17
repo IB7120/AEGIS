@@ -96,8 +96,23 @@ class Settings(BaseSettings):
     # locked-down policy (e.g. a quarantine VLAN) instead.
     meraki_quarantine_group_policy_id: str = ""
     # The nightly cycle proposes quarantine for devices with an open KEV-listed finding.
-    # Proposals still wait for an admin.
     quarantine_propose_kev: bool = True
+    # Automatic quarantine. off = every block waits for an admin; dry_run = log "would have
+    # blocked" and send nothing to Meraki; live = block without waiting, within the limits below.
+    quarantine_auto_mode: Literal["off", "dry_run", "live"] = "dry_run"
+    # VLANs where an unapproved device is cut off (payment and back-office networks)
+    quarantine_rogue_vlans: List[int] = []
+    quarantine_rogue_minutes: int = 15
+    # Unapproved phones/laptops go to this group policy (e.g. guest internet only) instead of
+    # Blocked. Empty = the quarantine policy above.
+    meraki_guest_group_policy_id: str = ""
+    quarantine_auto_store_daily_max: int = 2
+    quarantine_auto_fleet_daily_max: int = 10
+    # Never blocked automatically (still alerted and queued for approval)
+    quarantine_protected_roles: List[str] = ["POS Back-of-House System", "Head Office Server", "Store Router"]
+    quarantine_protected_classes: List[str] = ["Payment terminal", "POS device (from hostname)",
+                                               "Network device", "Printer"]
+    quarantine_protected_macs: List[str] = []
 
     model_config = SettingsConfigDict(env_file=".env")
 
