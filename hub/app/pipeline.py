@@ -452,6 +452,7 @@ def scan_asset(db: Session, asset: Asset, vault=None, nmap_runner=None, inventor
         asset.open_ports = result["open_ports"]
         nmap_cpes = {c for c in (normalize_cpe(x) for x in result["cpes"]) if c}
         asset.cpes = sorted(nmap_cpes)
+        asset.banner_cpes = sorted(nmap_cpes)
     except Exception as exc:  # noqa: BLE001 - one failed host must not stop the fleet scan
         errors.append(f"nmap: {exc}")
 
@@ -463,7 +464,10 @@ def scan_asset(db: Session, asset: Asset, vault=None, nmap_runner=None, inventor
                 vault = ZoneVaultClient()
             if platform == "snmp":
                 inv = router_runner(asset, vault)
-                asset.cpes = sorted(nmap_cpes | {c for c in (normalize_cpe(x) for x in inv.cpes) if c})
+                snmp_cpes = {c for c in (normalize_cpe(x) for x in inv.cpes) if c}
+                asset.cpes = sorted(nmap_cpes | snmp_cpes)
+                # A CPE the router itself reported over SNMPv3 is credentialed evidence
+                asset.banner_cpes = sorted(nmap_cpes - snmp_cpes)
                 asset.os_family = inv.description or asset.os_family
             elif platform == "winrm":
                 inv = windows_runner(asset, vault)

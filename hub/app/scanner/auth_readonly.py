@@ -260,6 +260,13 @@ def pci_status(asset: Asset) -> tuple[str, str]:
                      "(Windows patch matching isn't implemented). Cover it with an authenticated scanner.")
 
 
+def csv_safe(value) -> str:
+    """Spreadsheet apps run a cell starting with = + - @ (or a tab/CR) as a formula. Device
+    data comes off store networks, so quote it."""
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
 def generate_pci_exception_log_csv(assets: List[Asset]) -> str:
     """Every asset without a successful authenticated scan, with a status a QSA can check.
     GAP rows are not exceptions: they are work to do before an assessment."""
@@ -273,9 +280,9 @@ def generate_pci_exception_log_csv(assets: List[Asset]) -> str:
         status, why = pci_status(asset)
         if not status:
             continue
-        writer.writerow([
+        writer.writerow([csv_safe(v) for v in (
             asset.site_id, asset.ip_address, asset.mac_address,
             asset.role.value if asset.role else "", asset.status.value if asset.status else "",
             status, why, asset.last_scan_at.isoformat() if asset.last_scan_at else "never",
-        ])
+        )])
     return buf.getvalue()

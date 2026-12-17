@@ -280,6 +280,14 @@ def notify_rogue(site_id: str, ip: str, mac: str) -> int:
 
 
 @celery.task
+def notify_ip_conflict(site_id: str, mac: str, old_ip: str, new_ip: str, hostname: str | None = None) -> int:
+    from app.alerts.dispatch import notify_ip_conflict as send
+
+    with _http() as client:
+        return send(client, site_id, mac, old_ip, new_ip, hostname)
+
+
+@celery.task
 def run_full_cycle():
     """Intel -> scan -> match/alert, each step only after the previous one finishes."""
     return build_cycle(_scannable_sites()).apply_async().id

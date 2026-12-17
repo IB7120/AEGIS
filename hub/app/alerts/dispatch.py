@@ -112,6 +112,21 @@ def notify_rogue_device(client: httpx.Client, site_id: str, ip: str, mac: str) -
     return sent
 
 
+def notify_ip_conflict(client: httpx.Client, site_id: str, mac: str, old_ip: str, new_ip: str,
+                       hostname: str | None = None) -> int:
+    """An approved device's MAC answered on two IPs: someone may be spoofing it."""
+    name = f"{hostname} ({mac})" if hostname else mac
+    line = (f"[MAC CONFLICT] {name} on {site_id} is answering at {old_ip} and also claimed {new_ip}. "
+            f"AEGIS keeps scanning {old_ip} and won't auto-quarantine this device for "
+            f"{settings.ip_move_quarantine_hold_hours} h. Check the switch port for a spoofed MAC.")
+    sent = 0
+    if settings.teams_webhook_url:
+        sent += _post(client, settings.teams_webhook_url, teams_payload([line], "AEGIS: MAC conflict"), "Teams")
+    if settings.slack_webhook_url:
+        sent += _post(client, settings.slack_webhook_url, {"text": line}, "Slack")
+    return sent
+
+
 def build_digest(db: Session) -> str:
     since = datetime.now(timezone.utc) - timedelta(days=1)
     alerts = db.scalars(select(FleetAlert).where(FleetAlert.status.in_([AlertStatus.NEW, AlertStatus.ACKNOWLEDGED]))
