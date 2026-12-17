@@ -41,7 +41,9 @@ services:
   redis:
     <<: *hardened
     image: redis:7-alpine
-    cap_add: [CHOWN, SETGID, SETUID]
+    # Runs as the image's redis user from the start (the sh -c wrapper below would otherwise keep
+    # root, which without DAC_OVERRIDE can't write its own /data). Needs no capabilities.
+    user: redis
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
     # CONFIG, DEBUG and MODULE would let anyone holding the password write files or load code
