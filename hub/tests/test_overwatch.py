@@ -104,3 +104,37 @@ def test_seed_demo_backfills_overwatch_on_older_demo(session_factory):
         result = demo.seed(db)
         assert result["overwatch"]["vendor_devices"] == 17
         assert demo.seed(db) == {"skipped": "demo data already present"}
+
+
+def test_priorities_one_ranked_list_across_sources(admin):
+    with admin.session_factory() as db:
+        demo.seed(db)
+    items = admin.get("/api/v1/overwatch/priorities").json()
+    scores = [i["score"] for i in items]
+    assert scores == sorted(scores, reverse=True)
+    assert [i["rank"] for i in items] == list(range(1, len(items) + 1))
+    assert {i["source"] for i in items} >= {"aegis", "crosscheck", "meraki"}
+    # the failed KB that fixes a KEV bug leads, then Looney Tunables (KEV) as ONE row
+    assert items[0]["rule"] == "kev_unpatched" and items[0]["kev"]
+    looney = [i for i in items if i["cve_ids"] == ["CVE-2023-4911"]]
+    assert len(looney) == 1 and looney[0]["kev"] and len(looney[0]["site_ids"]) == 3
+    assert len(looney[0]["roles"]) == 2
+    # a stale NinjaOne record ranks below every KEV item
+    ghost = next(i for i in items if i.get("rule") == "not_on_network")
+    assert all(i["rank"] < ghost["rank"] for i in items if i["kev"])
+
+
+def test_priorities_attach_news_and_filter_by_site(admin):
+    from datetime import datetime, timezone
+    from app.news.models import NewsItem
+    with admin.session_factory() as db:
+        demo.seed(db)
+        db.add(NewsItem(source="test", guid="g1", title="Looney Tunables exploited again",
+                        url="https://example.com/a", cve_ids=["CVE-2023-4911"],
+                        published_at=datetime.now(timezone.utc)))
+        db.commit()
+    items = admin.get("/api/v1/overwatch/priorities").json()
+    looney = next(i for i in items if i["cve_ids"] == ["CVE-2023-4911"])
+    assert looney["news"][0]["url"] == "https://example.com/a"
+    only = admin.get("/api/v1/overwatch/priorities", params={"site_id": "DEMO-STORE-003"}).json()
+    assert only and all("DEMO-STORE-003" in i["site_ids"] for i in only)
