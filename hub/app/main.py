@@ -25,6 +25,10 @@ from app.overwatch.api import router as overwatch_router
 app = FastAPI(title="AEGIS Retail Security Hub API", version="1.1.0")
 app.include_router(overwatch_router)
 
+from app.meraki.api import router as meraki_router  # noqa: E402
+
+app.include_router(meraki_router)
+
 UNKNOWN_IP = "0.0.0.0"
 log = logging.getLogger("dcc.api")
 
@@ -63,6 +67,7 @@ class AssetOut(BaseModel):
     dhcp_fingerprint: Optional[str] = None
     mdns_services: Optional[List[str]] = None
     os_release: Optional[str] = None
+    os_family: Optional[str] = None
     auth_scan_eligible: bool = False
     first_seen: Optional[datetime] = None
     last_seen: Optional[datetime] = None

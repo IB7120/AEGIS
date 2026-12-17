@@ -7,7 +7,7 @@ from app.database import Asset, FleetAlert, Finding, FindingStatus
 def test_seed_demo_runs_real_pipeline_and_clears(session_factory):
     with session_factory() as db:
         result = demo.seed(db)
-        assert result["assets"] == 11
+        assert result["assets"] == 20
         alerts = {a.cve_id: a for a in db.scalars(select(FleetAlert)).all()}
         # Real CVEs, so the privacy proxy will let AI remediation run on them
         assert all(c.startswith("CVE-") for c in alerts)
@@ -28,7 +28,7 @@ def test_seed_demo_runs_real_pipeline_and_clears(session_factory):
         assert not db.scalars(select(FleetAlert)).first()
         assert not db.scalars(select(Finding).where(Finding.status == FindingStatus.OPEN)).first()
         # Seeding again after a clear works (real KEV/EPSS rows are kept, not re-added)
-        assert demo.seed(db)["alerts"] == 8
+        assert demo.seed(db)["alerts"] == 10
 
 
 def test_demo_pending_devices_have_profile(admin):

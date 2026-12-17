@@ -262,3 +262,46 @@ def get_db() -> Iterator[Session]:
         raise
     finally:
         db.close()
+
+
+# --- Cisco Meraki ------------------------------------------------------------
+
+class MerakiNetwork(Base):
+    """A Meraki network and the AEGIS site it belongs to. Filled by the Meraki sync;
+    quarantine needs the network ID to change a client's policy."""
+    __tablename__ = "meraki_networks"
+
+    network_id = Column(String(64), primary_key=True)
+    org_id = Column(String(64), nullable=False)
+    name = Column(String(255), nullable=False)
+    site_id = Column(String(64), index=True, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class QuarantineStatus(str, enum.Enum):
+    PENDING = "PENDING"        # proposed, waiting for an admin
+    APPLIED = "APPLIED"        # Meraki accepted the policy change
+    FAILED = "FAILED"          # approved, but the Meraki call failed
+    REJECTED = "REJECTED"      # an admin said no
+    RELEASED = "RELEASED"      # was applied, policy set back to Normal
+
+
+class QuarantineRequest(Base):
+    """Cutting a device off the network. Nothing is sent to Meraki until an admin
+    approves the request in the dashboard."""
+    __tablename__ = "quarantine_requests"
+
+    id = Column(Integer, primary_key=True)
+    asset_id = Column(Integer, index=True, nullable=False)
+    site_id = Column(String(64), index=True, nullable=False)
+    mac_address = Column(String(17), nullable=False)
+    reason = Column(Text, nullable=False)
+    cve_ids = Column(JSON, default=list)
+    status = Column(Enum(QuarantineStatus), default=QuarantineStatus.PENDING, nullable=False, index=True)
+    requested_by = Column(String(64), nullable=False)    # admin username, or "aegis" when the pipeline proposed it
+    requested_at = Column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    decided_by = Column(String(64), nullable=True)
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+    network_id = Column(String(64), nullable=True)
+    policy = Column(String(64), nullable=True)           # "Blocked" or "Group policy <id>"
+    result = Column(Text, nullable=True)                  # Meraki's answer, or why nothing was sent
