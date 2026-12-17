@@ -49,17 +49,21 @@ def test_wrong_password_refused(client):
 
 
 def test_login_then_access_then_logout(admin):
-    assert admin.get("/api/v1/auth/me").json() == {"username": "secops"}
+    assert admin.get("/api/v1/auth/me").json() == {"username": "secops", "role": "admin", "mfa": False}
     assert admin.get("/api/v1/assets").status_code == 200
     admin.post("/api/v1/auth/logout")
     assert admin.get("/api/v1/assets").status_code == 401
 
 
-def test_tampered_or_expired_session_rejected(monkeypatch):
-    token = issue_session("secops")
-    assert read_session(token) == "secops"
-    assert read_session(token[:-1] + ("0" if token[-1] != "0" else "1")) is None
-
+def test_tampered_or_expired_session_rejected(session_factory, monkeypatch):
+    from datetime import datetime, timedelta, timezone
     import app.auth as auth
-    monkeypatch.setattr(auth.time, "time", lambda: 10**12)
-    assert read_session(token) is None
+
+    with session_factory() as db:
+        token = issue_session(db, "secops")
+        db.commit()
+        assert read_session(db, token).username == "secops"
+        assert read_session(db, token[:-1] + ("0" if token[-1] != "0" else "1")) is None
+        later = datetime.now(timezone.utc) + timedelta(days=2)
+        monkeypatch.setattr(auth, "_now", lambda: later)
+        assert read_session(db, token) is None

@@ -15,6 +15,8 @@ import News from "./pages/News";
 function LoginForm({ onLogin }: { onLogin: (username: string) => void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [otp, setOtp] = useState("");
+  const [needOtp, setNeedOtp] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -26,11 +28,14 @@ function LoginForm({ onLogin }: { onLogin: (username: string) => void }) {
       const resp = await fetch("/api/v1/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify(needOtp ? { username, password, otp } : { username, password }),
       });
+      const detail = resp.ok ? "" : String((await resp.json().catch(() => ({})))?.detail ?? "");
       if (resp.ok) onLogin(username);
-      else if (resp.status === 429) setError("Too many failed attempts. This account is locked for 15 minutes.");
-      else setError("Invalid username or password.");
+      else if (resp.status === 429) setError("Too many failed attempts. Sign-in is paused for 15 minutes.");
+      else if (detail === "mfa_required") { setNeedOtp(true); setError(""); }
+      else if (resp.status === 403) setError(detail || "This account can't sign in yet.");
+      else setError(needOtp ? "Invalid password or code." : "Invalid username or password.");
     } catch {
       setError("The hub didn't answer. Check that it's running.");
     } finally {
@@ -56,6 +61,13 @@ function LoginForm({ onLogin }: { onLogin: (username: string) => void }) {
             <input className={field} type="password" autoComplete="current-password" required value={password}
               onChange={(e) => setPassword(e.target.value)} />
           </label>
+          {needOtp && (
+            <label className="block">
+              <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Authenticator code</span>
+              <input className={field} inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6}
+                required autoFocus value={otp} onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))} />
+            </label>
+          )}
           {error && <p role="alert" className="border-l-2 border-sev-critical bg-sev-critical/10 px-3 py-2 text-sm text-ink">{error}</p>}
           <button disabled={busy} className="w-full border border-accent bg-accent-fill py-2 text-sm font-semibold text-white hover:bg-accent-fill-hover disabled:opacity-50">
             {busy ? "Signing in…" : "Sign in"}

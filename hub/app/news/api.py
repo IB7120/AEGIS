@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.auth import require_admin
+from app.auth import require_admin, require_analyst
 from app.config import settings
 from app.database import AdminUser, audit, get_db
 from app.news import feeds
@@ -72,7 +72,7 @@ def _sources(db: Session) -> list[dict]:
 
 
 @router.post("/refresh")
-def refresh_now(request: Request, admin: AdminUser = Depends(require_admin), db: Session = Depends(get_db)):
+def refresh_now(request: Request, admin: AdminUser = Depends(require_analyst), db: Session = Depends(get_db)):
     """Read every source now instead of waiting for the 30-minute schedule."""
     last = db.scalar(select(func.max(NewsSource.last_attempt)))
     now = datetime.now(timezone.utc)
