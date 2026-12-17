@@ -1,7 +1,8 @@
 """Layer 1 passive site agent. Listens only; never sends a packet onto the store network.
 
 Captures ARP, DHCP and mDNS, turns each into an observation, and reports it to the
-hub over HTTPS with this store's agent token. Reports that fail are queued in
+hub over HTTPS with this store's agent token. It also watches ARP requests for one device
+asking for many addresses in a minute (a host or port scan) and reports that as an event. Reports that fail are queued in
 memory and retried, so a VPN drop doesn't lose the devices seen meanwhile.
 """
 import logging
@@ -26,6 +27,14 @@ CA_BUNDLE = os.getenv("HUB_CA_BUNDLE") or True
 REPORT_INTERVAL_SEC = 300          # per device and source: don't re-report the same fact more often
 RETRY_INTERVAL_SEC = 30
 MAX_QUEUE = 5000                   # observations kept while the hub is unreachable
+
+# A host or port scan makes the scanning machine's kernel ARP for every address it touches,
+# and ARP requests are broadcast, so this passive listener sees them on any switch port.
+# One MAC asking for this many different addresses inside the window is reported as a sweep.
+SWEEP_DISTINCT_TARGETS = int(os.getenv("SWEEP_DISTINCT_TARGETS", "25"))
+SWEEP_WINDOW_SEC = int(os.getenv("SWEEP_WINDOW_SEC", "60"))
+SWEEP_REPORT_EVERY_SEC = 600       # per device: one report per 10 minutes while it keeps going
+SWEEP_MAX_TRACKED = 4096           # devices tracked at once; the oldest drop out first
 
 DHCP_REQUEST_TYPES = {1, 3, 8}     # DISCOVER, REQUEST, INFORM (client -> server)
 DHCP_ACK = 5
@@ -107,6 +116,58 @@ def observation_from_packet(pkt) -> dict | None:
     return None
 
 
+class SweepDetector:
+    """Counts the distinct addresses each MAC ARP-requests inside a sliding window.
+
+    Normal devices ask for their gateway, a printer, a few peers: well under 25 a minute.
+    nmap -sn, a TCP connect scan across a /24, or an AI pen-test agent's scanner asks for
+    every address in turn. Gratuitous ARP (asking for its own IP) and DHCP probes (sender
+    0.0.0.0) are skipped. Memory is bounded by SWEEP_MAX_TRACKED."""
+
+    def __init__(self, threshold: int = SWEEP_DISTINCT_TARGETS, window: int = SWEEP_WINDOW_SEC,
+                 report_every: int = SWEEP_REPORT_EVERY_SEC, max_tracked: int = SWEEP_MAX_TRACKED):
+        self.threshold, self.window, self.report_every, self.max_tracked = threshold, window, report_every, max_tracked
+        self._targets: dict[str, dict[str, float]] = {}
+        self._reported: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def observe(self, mac: str, src_ip: str, target_ip: str, vlan_id, now: float | None = None) -> dict | None:
+        if not src_ip or src_ip == "0.0.0.0" or not target_ip or target_ip == src_ip:
+            return None
+        now = time.time() if now is None else now
+        with self._lock:
+            seen = self._targets.pop(mac, None) or {}
+            self._targets[mac] = seen          # re-insert: most recently active last
+            seen[target_ip] = now
+            cutoff = now - self.window
+            for ip in [ip for ip, t in seen.items() if t < cutoff]:
+                del seen[ip]
+            while len(self._targets) > self.max_tracked:
+                oldest = next(iter(self._targets))
+                del self._targets[oldest]
+                self._reported.pop(oldest, None)
+            if len(seen) < self.threshold:
+                return None
+            last = self._reported.get(mac)
+            if last is not None and now - last < self.report_every:
+                return None
+            self._reported[mac] = now
+            sample = sorted(seen, key=seen.get)[-10:]
+            return {"site_id": SITE_ID, "kind": "arp_sweep", "mac_address": mac, "ip_address": src_ip,
+                    "vlan_id": vlan_id, "distinct_targets": len(seen), "window_seconds": self.window,
+                    "sample_targets": sample, "source": "EVENT"}
+
+
+_sweeps = SweepDetector()
+
+
+def sweep_from_packet(pkt, detector: SweepDetector | None = None) -> dict | None:
+    if not (pkt.haslayer(Ether) and pkt.haslayer(ARP)) or pkt[ARP].op != 1:
+        return None
+    vlan_id = int(pkt[Dot1Q].vlan) if pkt.haslayer(Dot1Q) else None
+    return (detector or _sweeps).observe(pkt[ARP].hwsrc.upper(), pkt[ARP].psrc, pkt[ARP].pdst, vlan_id)
+
+
 def should_report(obs: dict, now: float | None = None) -> bool:
     """Dedup per device AND source, so a phone's DHCP fingerprint isn't dropped
     just because its ARP arrived first (the original keyed on MAC alone)."""
@@ -122,9 +183,10 @@ def should_report(obs: dict, now: float | None = None) -> bool:
 
 def _post(obs: dict) -> bool:
     payload = {k: v for k, v in obs.items() if k != "source" and v is not None}
+    path = "/api/v1/ingest/event" if obs.get("source") == "EVENT" else "/api/v1/ingest/passive"
     try:
         resp = _session.post(
-            f"{HUB_URL}/api/v1/ingest/passive",
+            f"{HUB_URL}{path}",
             json=payload,
             headers={"Authorization": f"Bearer {AGENT_TOKEN}"},
             verify=CA_BUNDLE,
@@ -169,6 +231,11 @@ def _retry_loop() -> None:
 
 
 def handle_packet(pkt) -> None:
+    sweep = sweep_from_packet(pkt)
+    if sweep:
+        logger.warning("ARP sweep on %s: %s asked for %d addresses in %d s", SITE_ID, sweep["mac_address"],
+                       sweep["distinct_targets"], sweep["window_seconds"])
+        report(sweep)
     obs = observation_from_packet(pkt)
     if obs and should_report(obs):
         report(obs)

@@ -158,6 +158,22 @@ class Settings(BaseSettings):
     # Items older than this drop off the tab and out of the database
     news_keep_days: int = 45
 
+    # Attack watch: spots scanners & AI pen-test agents (ARTEX and the like) probing the hub.
+    # Each odd request scores points against the client's IP; reaching the threshold inside the
+    # window raises an alert and, unless block minutes is 0, refuses that IP's API calls.
+    attack_watch_enabled: bool = True
+    attack_score_threshold: int = 20
+    attack_window_minutes: int = 10
+    attack_block_minutes: int = 60
+    # Never blocked or alerted on (still logged): your own vulnerability scanner, say.
+    # If every admin reaches the hub through one proxy address, list it here too.
+    attack_allow_ips: List[str] = []
+    # Serve a bait /.env whose fake admin password & Meraki key raise a critical alert when used
+    attack_honeytokens: bool = True
+    # Store agents report a device that ARP-requests this many addresses within a minute.
+    # These MACs (a core switch or a monitoring box that pings everything) are never reported.
+    sweep_ignore_macs: List[str] = []
+
     model_config = SettingsConfigDict(env_file=".env")
 
 
