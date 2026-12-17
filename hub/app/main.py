@@ -20,8 +20,10 @@ from app.gatekeeper.classifier import (
 )
 from app.gatekeeper.profile import profile
 from app.scanner.auth_readonly import generate_pci_exception_log_csv
+from app.overwatch.api import router as overwatch_router
 
 app = FastAPI(title="AEGIS Retail Security Hub API", version="1.1.0")
+app.include_router(overwatch_router)
 
 UNKNOWN_IP = "0.0.0.0"
 log = logging.getLogger("dcc.api")
