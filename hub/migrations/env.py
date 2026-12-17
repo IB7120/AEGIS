@@ -20,6 +20,7 @@ if config.config_file_name is not None:
 # target_metadata = mymodel.Base.metadata
 from app.config import settings
 from app.database import Base
+import app.overwatch.models  # noqa: F401  (registers vendor_devices)
 
 # configparser treats % as interpolation, so escape it in passwords
 config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))

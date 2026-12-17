@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.database import (Advisory, ApprovalStatus, Asset, AssetRole, CveIntel, FleetAlert,
                           Finding)
+from app.overwatch import demo as overwatch_demo
 from app.pipeline import match_asset, rebuild_alerts, record_findings
 
 DEMO_PREFIX = "DEMO-"
@@ -110,10 +111,13 @@ def seed(db: Session) -> dict:
             findings += record_findings(db, a, match_asset(db, a))[0]
     alerts = rebuild_alerts(db)
     db.commit()
-    return {"sites": len(SITES), "assets": len(assets), "findings": findings, "alerts": len(alerts)}
+    overwatch = overwatch_demo.seed(db)
+    return {"sites": len(SITES), "assets": len(assets), "findings": findings, "alerts": len(alerts),
+            "overwatch": overwatch}
 
 
 def clear(db: Session) -> dict:
+    overwatch_demo.clear(db)
     demo_assets = select(Asset.id).where(Asset.site_id.like(f"{DEMO_PREFIX}%"))
     f = db.execute(delete(Finding).where(Finding.asset_id.in_(demo_assets))).rowcount
     a = db.execute(delete(Asset).where(Asset.site_id.like(f"{DEMO_PREFIX}%"))).rowcount
