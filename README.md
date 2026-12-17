@@ -111,7 +111,7 @@ Off by default. Two providers, picked with `LLM_PROVIDER` in `.env`:
 | Also needs | `LLM_PROJECT` & a Cloud Billing account | Nothing; free tier works |
 | Default model | `gemini-3.5-flash` | `gemini-3.8-flash` |
 
-Use `vertex` for production. `aistudio` is a stopgap: on a key with no Cloud Billing account, Google's Gemini API terms let it use prompts to improve its products & let human reviewers read them. Switching is one line in `.env` & `docker compose up -d`; `python -m app.manage check-llm` confirms the result.
+Use `vertex` for production. `aistudio` is a stopgap: on a key with no Cloud Billing account, Google's Gemini API terms let it use prompts to improve its products & let human reviewers read them. Switching is one line in `.env` & `docker compose up -d`; `docker compose exec celery-worker python -m app.manage check-llm` confirms the result. Run it in `celery-worker`, the container that makes the real calls; `hub-api` has no outbound network, so the check times out there.
 
 Either way, only role, OS release, package, version & CVE leave the network; MACs, IPs, hostnames & store IDs are stripped and a final check blocks the request if any remain.
 

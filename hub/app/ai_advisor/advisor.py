@@ -171,7 +171,7 @@ class SydneyAIAdvisor:
         On Vertex a 404 means this model isn't served from this region for this project."""
         payload = {"contents": [{"role": "user", "parts": [{"text": "Reply with the single word OK."}]}],
                    "generationConfig": {"temperature": 0, "maxOutputTokens": 8}}
-        resp = self._post(payload, timeout=30)
+        resp = self._post(payload, timeout=60)
         model = settings.llm_model_id
         if resp.status_code == 404:
             where = ("on the Gemini API" if settings.llm_provider == "aistudio"
