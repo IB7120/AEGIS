@@ -1,69 +1,113 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ago, getJson, SEVERITIES, type Severity } from "../api";
-import { href, hashQuery, replaceHashQuery } from "../router";
+import { ago, getJson, type Severity } from "../api";
+import { href, hashQuery, hrefQ, replaceHashQuery } from "../router";
 import { EmptyState, PageHeader, Panel, SEV_TEXT, SeverityTag, Stat, Tag, searchInput, td, th } from "../components/ui";
 
-// Cross-checks between what AEGIS sees on each store network and what SentinelOne and
-// NinjaOne report. The hub computes the gaps; this page only lists them.
-export interface Gap {
-  rule: string;
+// One ranked list of what to fix first, across every source AEGIS watches: its own
+// scans, Meraki firmware, the SentinelOne / NinjaOne cross-checks, with news attached.
+// The hub ranks; this page shows the order and lets you narrow it.
+type Source = "aegis" | "meraki" | "crosscheck";
+
+interface NewsRef { title: string; url: string | null; source: string; published_at: string | null }
+
+export interface Priority {
+  key: string;
+  rank: number;
+  kind: "vulnerability" | "tool_gap";
+  source: Source;
+  rule?: string;
   severity: Severity;
-  site_id: string;
+  score: number;
   title: string;
   detail: string;
-  next_step: string;
-  hostname: string | null;
-  mac_address: string | null;
-  asset_id: number | null;
-  seen_by: { aegis?: boolean; sentinelone?: boolean; ninjaone?: boolean };
   cve_ids: string[];
-}
-
-interface SourceHealth {
-  source: string;
+  kev: boolean;
+  epss: number;
+  patch_available: boolean | null;
+  site_ids: string[];
   devices: number;
-  last_pull: string | null;
+  roles?: string[];
+  packages?: string[];
+  device?: { hostname: string | null; mac_address: string | null; asset_id: number | null };
+  seen_by?: { aegis?: boolean; sentinelone?: boolean; ninjaone?: boolean };
+  next_step: string;
+  news: NewsRef[];
 }
 
-const RULES: { id: string; label: string; note: string }[] = [
-  { id: "no_edr", label: "No SentinelOne agent", note: "PCs on the network, unprotected" },
-  { id: "kev_unpatched", label: "Exploited bug unpatched", note: "NinjaOne patch failing 7+ days" },
-  { id: "edr_silent", label: "Agent gone quiet", note: "SentinelOne silent 72 h+" },
-  { id: "unmanaged", label: "Unknown to every tool", note: "Unapproved & unmanaged" },
-  { id: "not_on_network", label: "Ghost in NinjaOne", note: "Not seen on any store network" },
-];
-const RULE_LABEL = Object.fromEntries(RULES.map((r) => [r.id, r.label]));
-const SOURCE_LABEL: Record<string, string> = { aegis: "AEGIS", sentinelone: "SentinelOne", ninjaone: "NinjaOne" };
+interface SourceHealth { source: string; devices: number; last_pull: string | null }
 
-function SeenBy({ seen }: { seen: Gap["seen_by"] }) {
+const SOURCE_LABEL: Record<Source, string> = { aegis: "AEGIS scan", meraki: "Meraki firmware", crosscheck: "Tool gap" };
+const SOURCE_NOTE: Record<Source, string> = {
+  aegis: "Packages, Windows builds & routers the hub scanned",
+  meraki: "Switch, AP & MX firmware from the Meraki API",
+  crosscheck: "Where SentinelOne, NinjaOne & AEGIS disagree",
+};
+const TOOL_LABEL: Record<string, string> = { aegis: "AEGIS", sentinelone: "SentinelOne", ninjaone: "NinjaOne" };
+
+function SeenBy({ seen }: { seen: NonNullable<Priority["seen_by"]> }) {
   return (
     <div className="flex flex-wrap gap-1">
       {(["aegis", "sentinelone", "ninjaone"] as const).map((s) => (
-        <span key={s} title={seen[s] ? `${SOURCE_LABEL[s]} has this device` : `${SOURCE_LABEL[s]} has no record`}
+        <span key={s} title={seen[s] ? `${TOOL_LABEL[s]} has this device` : `${TOOL_LABEL[s]} has no record`}
           className={`inline-block border px-1.5 py-px text-[10px] font-semibold uppercase tracking-wider ${
             seen[s] ? "border-line-strong text-ink-muted" : "border-sev-high/60 text-sev-high line-through"}`}>
-          {SOURCE_LABEL[s]}
+          {TOOL_LABEL[s]}
         </span>
       ))}
     </div>
   );
 }
 
+function Detail({ p }: { p: Priority }) {
+  return (
+    <div className="mt-2 space-y-2 border-l-2 border-line-strong pl-3 text-sm">
+      {p.kind === "tool_gap" ? <p className="text-ink-muted">{p.detail}</p> : (
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+          {p.roles && p.roles.length > 0 && <><dt className="text-ink-faint">Device types</dt><dd className="text-ink-muted">{p.roles.join(", ")}</dd></>}
+          {p.packages && p.packages.length > 0 && <><dt className="text-ink-faint">Affected</dt><dd className="text-ink-muted">{p.packages.join(", ")}</dd></>}
+          <dt className="text-ink-faint">EPSS</dt><dd className="text-ink-muted">{(p.epss * 100).toFixed(1)}% chance of exploitation in the next 30 days</dd>
+          <dt className="text-ink-faint">Stores</dt>
+          <dd>{p.site_ids.map((s, i) => <span key={s}>{i > 0 && ", "}<a href={href("sites", s)} className="font-mono text-accent-strong hover:underline">{s}</a></span>)}</dd>
+        </dl>
+      )}
+      {p.seen_by && <SeenBy seen={p.seen_by} />}
+      <p><span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Next step </span>{p.next_step}</p>
+      {p.news.length > 0 && (
+        <div>
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">In the news</div>
+          <ul className="mt-1 space-y-0.5">
+            {p.news.map((n) => (
+              <li key={`${n.source}-${n.title}`} className="text-xs">
+                {n.url ? <a href={n.url} target="_blank" rel="noreferrer noopener" className="text-accent-strong hover:underline">{n.title}</a> : n.title}
+                <span className="text-ink-faint"> · {n.source} · {ago(n.published_at)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {p.kind === "vulnerability" && p.cve_ids[0] && (
+        <a href={hrefQ(["alerts"], { q: p.cve_ids[0] })} className="text-xs text-accent-strong hover:underline">Open the alert & AI remediation</a>
+      )}
+    </div>
+  );
+}
+
 export default function Overwatch() {
-  const [gaps, setGaps] = useState<Gap[] | null>(null);
+  const [items, setItems] = useState<Priority[] | null>(null);
   const [sources, setSources] = useState<SourceHealth[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [rule, setRule] = useState(() => hashQuery().get("rule") ?? "");
+  const [source, setSource] = useState<string>(() => hashQuery().get("source") ?? "");
+  const [kevOnly, setKevOnly] = useState(() => hashQuery().get("kev") === "1");
   const [q, setQ] = useState(() => hashQuery().get("q") ?? "");
   const [open, setOpen] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [g, s] = await Promise.all([
-        getJson<Gap[]>("/api/v1/overwatch/gaps"),
+      const [p, s] = await Promise.all([
+        getJson<Priority[]>("/api/v1/overwatch/priorities"),
         getJson<SourceHealth[]>("/api/v1/overwatch/sources"),
       ]);
-      setGaps(g);
+      setItems(p);
       setSources(s);
       setError(null);
     } catch (e) {
@@ -79,92 +123,101 @@ export default function Overwatch() {
 
   useEffect(() => {
     const p = new URLSearchParams();
-    if (rule) p.set("rule", rule);
+    if (source) p.set("source", source);
+    if (kevOnly) p.set("kev", "1");
     if (q) p.set("q", q);
     replaceHashQuery(p);
-  }, [rule, q]);
+  }, [source, kevOnly, q]);
 
-  const all = gaps ?? [];
+  const all = items ?? [];
   const shown = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    return all.filter((g) => (!rule || g.rule === rule) && (!needle ||
-      [g.site_id, g.hostname, g.mac_address, g.title, ...g.cve_ids].some((v) => v?.toLowerCase().includes(needle))));
-  }, [all, rule, q]);
-  const byRule = (id: string) => all.filter((g) => g.rule === id).length;
-  const sitesHit = new Set(all.map((g) => g.site_id)).size;
-  const worst = (id: string): Severity | undefined =>
-    SEVERITIES.find((s) => all.some((g) => g.rule === id && g.severity === s));
+    return all.filter((p) => (!source || p.source === source) && (!kevOnly || p.kev) && (!needle ||
+      [p.title, p.detail, p.device?.hostname, p.device?.mac_address, ...p.site_ids, ...p.cve_ids, ...(p.packages ?? [])]
+        .some((v) => v?.toLowerCase().includes(needle))));
+  }, [all, source, kevOnly, q]);
+
+  const critical = all.filter((p) => p.severity === "CRITICAL").length;
+  const kev = all.filter((p) => p.kev).length;
+  const gaps = all.filter((p) => p.kind === "tool_gap").length;
+  const inNews = all.filter((p) => p.news.length > 0).length;
+  const sites = new Set(all.flatMap((p) => p.site_ids)).size;
+  const count = (s: Source) => all.filter((p) => p.source === s).length;
 
   return (
     <>
       <PageHeader title="Overwatch"
-        subtitle={`Gaps between AEGIS, SentinelOne & NinjaOne · ${all.length} open across ${sitesHit} site${sitesHit === 1 ? "" : "s"}`} />
+        subtitle={`What to fix first across the fleet · ${all.length} open item${all.length === 1 ? "" : "s"} at ${sites} site${sites === 1 ? "" : "s"}, ranked by risk`} />
 
       {error && <div role="alert" className="mb-4 border-l-2 border-sev-high bg-sev-high/10 px-3 py-2 text-sm">Couldn't load overwatch data: {error}</div>}
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
-        {RULES.map((r) => {
-          const n = byRule(r.id);
-          const sev = worst(r.id);
-          return (
-            <button key={r.id} type="button" onClick={() => setRule(rule === r.id ? "" : r.id)} aria-pressed={rule === r.id}
-              className={`h-full text-left [&>*]:h-full ${rule === r.id ? "outline outline-2 outline-accent" : ""}`}>
-              <Stat label={r.label} value={n} accent={n && sev ? SEV_TEXT[sev] : undefined} note={r.note} />
-            </button>
-          );
-        })}
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <Stat label="Critical" value={critical} accent={critical ? SEV_TEXT.CRITICAL : undefined} note="Fix today" />
+        <button type="button" onClick={() => setKevOnly(!kevOnly)} aria-pressed={kevOnly}
+          className={`h-full text-left [&>*]:h-full ${kevOnly ? "outline outline-2 outline-accent" : ""}`}>
+          <Stat label="Exploited in the wild" value={kev} accent={kev ? SEV_TEXT.CRITICAL : undefined} note="On CISA's KEV list" />
+        </button>
+        <button type="button" onClick={() => setSource(source === "crosscheck" ? "" : "crosscheck")} aria-pressed={source === "crosscheck"}
+          className={`h-full text-left [&>*]:h-full ${source === "crosscheck" ? "outline outline-2 outline-accent" : ""}`}>
+          <Stat label="Tool gaps" value={gaps} accent={gaps ? SEV_TEXT.HIGH : undefined} note="SentinelOne & NinjaOne cross-checks" />
+        </button>
+        <Stat label="In the news" value={inNews} note="Last 30 days, by CVE" to={href("news")} />
       </div>
 
       <div className="mt-4 grid gap-4 xl:grid-cols-4">
-        <Panel title="Gaps, worst first" className="xl:col-span-3" bodyClass=""
+        <Panel title="Priority list, worst first" className="xl:col-span-3" bodyClass=""
           actions={
-            <div className="flex items-center gap-2">
-              {rule && <button className="text-xs text-accent-strong hover:underline" onClick={() => setRule("")}>Clear filter</button>}
-              <input aria-label="Search gaps" placeholder="Site, host, MAC or CVE" className={`${searchInput} w-56`}
+            <div className="flex flex-wrap items-center gap-2">
+              <select aria-label="Source" value={source} onChange={(e) => setSource(e.target.value)} className={`${searchInput} py-1`}>
+                <option value="">All sources</option>
+                {(["aegis", "meraki", "crosscheck"] as Source[]).map((s) => <option key={s} value={s}>{SOURCE_LABEL[s]} ({count(s)})</option>)}
+              </select>
+              <input aria-label="Search priorities" placeholder="CVE, store, host or package" className={`${searchInput} w-56`}
                 value={q} onChange={(e) => setQ(e.target.value)} />
             </div>
           }>
-          {gaps === null ? (
+          {items === null ? (
             <div className="p-4 text-sm text-ink-muted">Loading…</div>
           ) : shown.length === 0 ? (
-            <div className="p-4"><EmptyState title={all.length ? "No gaps match" : "No gaps"}>
-              {all.length ? "Change the filter or search." : "Every device AEGIS sees is covered by SentinelOne & patched by NinjaOne."}
+            <div className="p-4"><EmptyState title={all.length ? "Nothing matches" : "Nothing open"}>
+              {all.length ? "Change the filter or search." : "No open vulnerabilities or tool gaps across the fleet."}
             </EmptyState></div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead className="border-b border-line">
-                  <tr><th className={th}>Tier</th><th className={th}>Gap</th><th className={th}>Site</th><th className={th}>Device</th><th className={th}>Seen by</th></tr>
+                  <tr>
+                    <th className={`${th} text-right`}>#</th><th className={th}>Tier</th><th className={`${th} text-right`}>Score</th>
+                    <th className={th}>Item</th><th className={th}>Source</th><th className={`${th} text-right`}>Stores</th><th className={`${th} text-right`}>Devices</th>
+                  </tr>
                 </thead>
                 <tbody>
-                  {shown.map((g, i) => {
-                    const key = `${g.rule}-${g.site_id}-${g.hostname ?? g.mac_address ?? i}`;
-                    const isOpen = open === key;
+                  {shown.map((p) => {
+                    const isOpen = open === p.key;
                     return (
-                      <tr key={key} className="border-b border-line/70 align-top last:border-0">
-                        <td className={td}><SeverityTag severity={g.severity} /></td>
+                      <tr key={p.key} className="border-b border-line/70 align-top last:border-0">
+                        <td className={`${td} text-right tabular-nums text-ink-faint`}>{p.rank}</td>
+                        <td className={td}><SeverityTag severity={p.severity} /></td>
+                        <td className={`${td} text-right font-semibold tabular-nums ${SEV_TEXT[p.severity]}`}>{Math.round(p.score)}</td>
                         <td className={td}>
                           <button type="button" className="text-left text-ink hover:underline" aria-expanded={isOpen}
-                            onClick={() => setOpen(isOpen ? null : key)}>{g.title}</button>
+                            onClick={() => setOpen(isOpen ? null : p.key)}>{p.title}</button>
                           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-ink-faint">
-                            <span>{RULE_LABEL[g.rule] ?? g.rule}</span>
-                            {g.cve_ids.map((c) => <Tag key={c} tone="kev" title="On the CISA Known Exploited Vulnerabilities list">{c} · KEV</Tag>)}
+                            {p.cve_ids.map((c) => <span key={c} className="font-mono">{c}</span>)}
+                            {p.kev && <Tag tone="kev" title="On the CISA Known Exploited Vulnerabilities list">KEV</Tag>}
+                            {p.patch_available === false && <Tag tone="warn">No patch</Tag>}
+                            {p.news.length > 0 && <Tag title="Named in a news story in the last 30 days">News</Tag>}
+                            {p.device && <span>{p.device.hostname ?? p.device.mac_address}</span>}
                           </div>
-                          {isOpen && (
-                            <div className="mt-2 space-y-2 border-l-2 border-line-strong pl-3 text-sm">
-                              <p className="text-ink-muted">{g.detail}</p>
-                              <p><span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Next step </span>{g.next_step}</p>
-                            </div>
-                          )}
+                          {isOpen && <Detail p={p} />}
                         </td>
-                        <td className={`${td} whitespace-nowrap font-mono text-xs`}>
-                          <a href={href("sites", g.site_id)} className="text-accent-strong hover:underline">{g.site_id}</a>
+                        <td className={`${td} whitespace-nowrap text-xs text-ink-muted`}>{SOURCE_LABEL[p.source]}</td>
+                        <td className={`${td} whitespace-nowrap text-right tabular-nums`}>
+                          {p.site_ids.length === 1
+                            ? <a href={href("sites", p.site_ids[0])} className="font-mono text-xs text-accent-strong hover:underline">{p.site_ids[0]}</a>
+                            : p.site_ids.length}
                         </td>
-                        <td className={td}>
-                          <div className="text-ink">{g.hostname ?? "unnamed"}</div>
-                          <div className="font-mono text-[11px] text-ink-faint">{g.mac_address}</div>
-                        </td>
-                        <td className={td}><SeenBy seen={g.seen_by} /></td>
+                        <td className={`${td} text-right tabular-nums text-ink-muted`}>{p.devices}</td>
                       </tr>
                     );
                   })}
@@ -174,23 +227,25 @@ export default function Overwatch() {
           )}
         </Panel>
 
-        <Panel title="Sources">
+        <Panel title="What AEGIS watches">
           <ul className="space-y-3 text-sm">
-            <li>
-              <div className="text-ink">AEGIS store agents</div>
-              <div className="text-xs text-ink-faint">Passive ARP, DHCP & mDNS; own CVE scans</div>
-            </li>
-            {sources.map((s) => (
-              <li key={s.source}>
+            {(["aegis", "meraki", "crosscheck"] as Source[]).map((s) => (
+              <li key={s}>
                 <div className="flex items-center justify-between">
-                  <span className="text-ink">{SOURCE_LABEL[s.source] ?? s.source}</span>
-                  <span className="tabular-nums text-ink-muted">{s.devices} devices</span>
+                  <span className="text-ink">{SOURCE_LABEL[s]}</span>
+                  <span className="tabular-nums text-ink-muted">{count(s)} open</span>
                 </div>
-                <div className="text-xs text-ink-faint">Read-only · last pull {ago(s.last_pull)}</div>
+                <div className="text-xs text-ink-faint">{SOURCE_NOTE[s]}</div>
+              </li>
+            ))}
+            {sources.map((s) => (
+              <li key={s.source} className="text-xs text-ink-faint">
+                {TOOL_LABEL[s.source] ?? s.source}: {s.devices} devices · read-only · last pull {ago(s.last_pull)}
               </li>
             ))}
             <li className="border-t border-line pt-3 text-xs text-ink-faint">
-              AEGIS only reads these consoles. Fixes happen in SentinelOne, NinjaOne or Meraki.
+              Ranked by the same risk score as fleet alerts: CISA KEV, EPSS, exposure & device criticality. AEGIS reads the
+              other consoles; fixes happen in SentinelOne, NinjaOne or Meraki.
             </li>
           </ul>
         </Panel>
