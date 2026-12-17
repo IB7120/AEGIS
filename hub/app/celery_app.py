@@ -35,6 +35,11 @@ celery.conf.beat_schedule = {
         "task": "app.celery_app.refresh_kev_and_realert",
         "schedule": crontab(minute=20, hour="7-19/2"),
     },
+    "news-refresh": {
+        # Vulnerability news tab: government, vendor and press feeds, every 30 minutes
+        "task": "app.celery_app.refresh_news",
+        "schedule": crontab(minute="*/30"),
+    },
     "daily-digest": {
         "task": "app.celery_app.send_daily_digest",
         "schedule": crontab(minute=0, hour=7),
@@ -226,6 +231,17 @@ def refresh_kev_and_realert() -> dict:
         sent = notify_changes(db, changes, client)
         db.commit()
     return {"alert_changes": len(changes), "notifications": sent, "quarantine_proposed": proposed}
+
+
+@celery.task
+def refresh_news() -> dict:
+    from app.news import feeds
+
+    with _session() as db, _http() as client:
+        result = feeds.refresh(db, client)
+        db.commit()
+    log.info("News feeds read: %s", result)
+    return result
 
 
 @celery.task

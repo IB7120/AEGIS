@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss
+  version="2.0">
+  <channel>
+    <title>MSRC Security Update Guide</title>
+    <link>https://msrc.microsoft.com/update-guide/</link>
+    <description />
+    <lastBuildDate>Wed, 16 Dec 2026 21:51:32 Z</lastBuildDate>
+    <item
+      Revision="1.0000000000">
+      <guid
+        isPermaLink="false">CVE-2026-134401</guid>
+      <link>https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-134401</link>
+      <category>CVE</category>
+      <title>Chromium CVE-2026-134401: Improper input validation</title>
+      <description>This CVE was assigned by Chrome. Microsoft Edge (Chromium-based) ingests Chromium, which addresses this vulnerability. Please see [Google Chrome Releases](https://chromereleases.googleblog.com/2026) for more information.</description>
+      <pubDate>Wed, 16 Dec 2026 08:00:00 -0800</pubDate>
+    </item>
+<item
+      Revision="1.0000000000">
+      <guid
+        isPermaLink="false">CVE-2026-126882</guid>
+      <link>https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-126882</link>
+      <category>CVE</category>
+      <title>Chromium CVE-2026-126882: Information leak</title>
+      <description>This CVE was assigned by Chrome. Microsoft Edge (Chromium-based) ingests Chromium, which addresses this vulnerability. Please see [Google Chrome Releases](https://chromereleases.googleblog.com/2026) for more information.</description>
+      <pubDate>Wed, 16 Dec 2026 08:00:00 -0800</pubDate>
+    </item>
+<item
+      Revision="3.0000000000">
+      <guid
+        isPermaLink="false">CVE-2026-118740</guid>
+      <link>https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-118740</link>
+      <category>CVE</category>
+      <title>CVE-2026-118740 Aspire Security Feature Bypass Vulnerability</title>
+      <description>Added Aspire Dashboard CLI 17.0.2 to the Security Updates table. Customers who use the Aspire Dashboard CLI should update to version 17.0.2 or later.</description>
+      <pubDate>Wed, 16 Dec 2026 08:00:00 -0800</pubDate>
+    </item>
+<item
+      Revision="1.1000000000">
+      <guid
+        isPermaLink="false">CVE-2026-142720</guid>
+      <link>https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142720</link>
+      <category>CVE</category>
+      <title>CVE-2026-142720 Windows Workstation Service Security Feature Bypass Vulnerability</title>
+      <description>Updated an acknowledgement. This is an informational change only.</description>
+      <pubDate>Tue, 15 Dec 2026 08:00:00 -0800</pubDate>
+    </item>
+<item
+      Revision="2.0000000000">
+      <guid
+        isPermaLink="false">CVE-2026-141685</guid>
+      <link>https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-141685</link>
+      <category>CVE</category>
+      <title>Chromium CVE-2026-141685: Use after free</title>
+      <description>Information published.</description>
+      <pubDate>Tue, 15 Dec 2026 21:34:48 -0800</pubDate>
+    </item>
+<item
+      Revision="2.0000000000">
+      <guid
+        isPermaLink="false">CVE-2026-141683</guid>
+      <link>https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-141683</link>
+      <category>CVE</category>
+      <title>Chromium CVE-2026-141683: Use after free</title>
+      <description>Information published.</description>
+      <pubDate>Tue, 15 Dec 2026 21:34:43 -0800</pubDate>
+    </item>
+<item
+      Revision="2.0000000000">
+      <guid
+        isPermaLink="false">CVE-2026-141717</guid>
+      <link>https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-141717</link>
+      <category>CVE</category>
+      <title>Chromium CVE-2026-141717: Use after free</title>
+      <description>Information published.</description>
+      <pubDate>Tue, 15 Dec 2026 21:34:54 -0800</pubDate>
+    </item>
+<item
+      Revision="2.0000000000">
+      <guid
+        isPermaLink="false">CVE-2026-141724</guid>
+      <link>https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-141724</link>
+      <category>CVE</category>
+      <title>Chromium CVE-2026-141724: Use after free</title>
+      <description>Information published.</description>
+      <pubDate>Tue, 15 Dec 2026 21:35:02 -0800</pubDate>
+    </item>
+<item
+      Revision="2.0000000000">
+      <guid
+        isPermaLink="false">CVE-2026-141752</guid>
+      <link>https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-141752</link>
+      <category>CVE</category>
+      <title>Chromium CVE-2026-141752: Use after free</title>
+      <description>Information published.</description>
+      <pubDate>Tue, 15 Dec 2026 21:35:09 -0800</pubDate>
+    </item>
+<item
+      Revision="2.0000000000">
+      <guid
+        isPermaLink="false">CVE-2026-141765</guid>
+      <link>https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-141765</link>
+      <category>CVE</category>
+      <title>Chromium CVE-2026-141765: Use after free</title>
+      <description>Information published.</description>
+      <pubDate>Tue, 15 Dec 2026 21:35:15 -0800</pubDate>
+    </item>
+  </channel>
+</rss>

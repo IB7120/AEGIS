@@ -29,6 +29,10 @@ from app.meraki.api import router as meraki_router  # noqa: E402
 
 app.include_router(meraki_router)
 
+from app.news.api import router as news_router  # noqa: E402
+
+app.include_router(news_router)
+
 UNKNOWN_IP = "0.0.0.0"
 log = logging.getLogger("dcc.api")
 
