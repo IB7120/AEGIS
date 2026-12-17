@@ -1,0 +1,24 @@
+# Weekly pull requests for security & version updates. Each one runs the full CI, including
+# the dependency audit, before anyone merges it.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /hub
+    schedule: {interval: weekly, day: monday, timezone: Australia/Sydney}
+    open-pull-requests-limit: 5
+  - package-ecosystem: pip
+    directory: /site-agent
+    schedule: {interval: weekly, day: monday, timezone: Australia/Sydney}
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule: {interval: weekly, day: monday, timezone: Australia/Sydney}
+    open-pull-requests-limit: 5
+  - package-ecosystem: docker
+    directories: [/hub, /site-agent, /frontend]
+    schedule: {interval: weekly, day: monday, timezone: Australia/Sydney}
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule: {interval: weekly, day: monday, timezone: Australia/Sydney}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly, day: monday, timezone: Australia/Sydney}

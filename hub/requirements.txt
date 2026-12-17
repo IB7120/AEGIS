@@ -19,3 +19,4 @@ pytest-cov==7.1.0
 hypothesis==6.173.3
 google-auth==2.63.5
 pysnmp==7.1.36
+cryptography==51.0.1
