@@ -129,7 +129,8 @@ class Settings(BaseSettings):
 
     # Vulnerability news tab. Feeds are read every 30 minutes by the beat schedule.
     # Comma-separated source IDs to skip, e.g. "krebs,thehackernews". IDs are in app/news/feeds.py.
-    news_disabled_sources: str = ""
+    # SecurityWeek answers the hub with HTTP 403 (it blocks non-browser clients), so it starts off.
+    news_disabled_sources: str = "securityweek"
     # Items older than this drop off the tab and out of the database
     news_keep_days: int = 45
 
