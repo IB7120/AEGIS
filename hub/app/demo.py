@@ -17,7 +17,8 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.database import (Advisory, ApprovalStatus, Asset, AssetRole, CveIntel, FleetAlert,
-                          Finding)
+                          Finding, MerakiNetwork, QuarantineRequest)
+from app.meraki.service import MERAKI_OS_PREFIX, firmware_cpe, propose_for_kev
 from app.pipeline import match_asset, rebuild_alerts, record_findings
 
 DEMO_PREFIX = "DEMO-"
@@ -45,7 +46,26 @@ ADVISORIES = [
 # Real CISA KEV membership and FIRST EPSS scores (2026-12-15)
 INTEL = {"CVE-2023-4911": (True, 0.638), "CVE-2024-6387": (False, 0.995),
          "CVE-2023-0286": (False, 0.599), "CVE-2023-22809": (False, 0.554)}
-DEMO_CVES = [a[0] for a in ADVISORIES]
+
+# Meraki firmware. The CVEs are real Cisco advisories for the AnyConnect VPN server on
+# Meraki MX (published 2 October 2024, CVSS from Cisco's CVE records). The version range
+# below is a DEMO range, not Cisco's: a live install gets the real ranges from NVD for
+# cpe:2.3:o:cisco:meraki_mx_firmware during the nightly intel refresh.
+MERAKI_ADVISORIES = [
+    ("CVE-2024-20498", 8.6, "AnyConnect VPN server on Meraki MX: crafted traffic can make an "
+     "unauthenticated remote attacker restart the VPN service and drop every VPN user"),
+    ("CVE-2024-20509", 5.8, "AnyConnect VPN server on Meraki MX: an unauthenticated remote attacker "
+     "can hijack a user's VPN session or cut individual users off"),
+]
+MERAKI_DEMO_RANGE = ("16.2", "18.211.4")     # introduced, fixed: illustrative only
+# (productType, model, firmware string as the Dashboard API returns it, name suffix)
+MERAKI_GEAR = [
+    ("appliance", "MX67", "MX 18.107.2", "mx"),
+    ("switch", "MS120-8LP", "switch-16-4", "ms"),
+    ("wireless", "MR36", "wireless-29-5-1", "mr"),
+]
+MERAKI_OUI = "9C:E3:30"   # Cisco Meraki
+DEMO_CVES = [a[0] for a in ADVISORIES] + [a[0] for a in MERAKI_ADVISORIES]
 
 # Real jammy versions: an unpatched 2022 install, and one with every fix above
 OLD = {"openssl": "3.0.2-0ubuntu1.7", "sudo": "1.9.9-1ubuntu2.1",
@@ -101,21 +121,43 @@ def seed(db: Session) -> dict:
             _asset(site, 3, AssetRole.UNKNOWN, ApprovalStatus.PENDING_APPROVAL, f"10.{i}.40.{20 + i}",
                    **PENDING[i - 1]),
         ]
+    for cve, cvss, summary in MERAKI_ADVISORIES:
+        db.add(Advisory(source="nvd", advisory_id=f"{DEMO_PREFIX}MERAKI-{cve}", cve_ids=[cve],
+                        ecosystem="cpe", package="cisco:meraki_mx_firmware", scheme="generic",
+                        introduced=MERAKI_DEMO_RANGE[0], fixed=MERAKI_DEMO_RANGE[1],
+                        cvss_score=cvss, summary=summary))
+    for i, site in enumerate(SITES[1:], start=1):
+        db.merge(MerakiNetwork(network_id=f"{DEMO_PREFIX}N_{i:03d}", org_id=f"{DEMO_PREFIX}ORG",
+                               name=site, site_id=site))
+        for n, (ptype, model, fw, short) in enumerate(MERAKI_GEAR, start=1):
+            if ptype == "appliance" and i == 3:
+                fw = "MX 19.1.4"          # the patched store
+            cpe = firmware_cpe(ptype, fw)
+            assets.append(Asset(site_id=site, mac_address=f"{MERAKI_OUI}:{i:02X}:10:{n:02X}",
+                                ip_address=f"10.{i}.1.{n}", hostname=f"{short}-{i:03d}",
+                                os_family=f"{MERAKI_OS_PREFIX} {model}", os_release=fw,
+                                role=AssetRole.STORE_ROUTER, status=ApprovalStatus.APPROVED,
+                                criticality=12 if ptype == "appliance" else 8, vlan_id=1,
+                                internet_exposed=ptype == "appliance", cpes=[cpe]))
     db.add_all(assets)
     db.flush()
 
     findings = 0
     for a in assets:
-        if a.status == ApprovalStatus.APPROVED and a.source_packages:
+        if a.status == ApprovalStatus.APPROVED and (a.source_packages or a.cpes):
             findings += record_findings(db, a, match_asset(db, a))[0]
     alerts = rebuild_alerts(db)
+    proposed = propose_for_kev(db)
     db.commit()
-    return {"sites": len(SITES), "assets": len(assets), "findings": findings, "alerts": len(alerts)}
+    return {"sites": len(SITES), "assets": len(assets), "findings": findings, "alerts": len(alerts),
+            "quarantine_proposed": proposed}
 
 
 def clear(db: Session) -> dict:
     demo_assets = select(Asset.id).where(Asset.site_id.like(f"{DEMO_PREFIX}%"))
     f = db.execute(delete(Finding).where(Finding.asset_id.in_(demo_assets))).rowcount
+    db.execute(delete(QuarantineRequest).where(QuarantineRequest.site_id.like(f"{DEMO_PREFIX}%")))
+    db.execute(delete(MerakiNetwork).where(MerakiNetwork.site_id.like(f"{DEMO_PREFIX}%")))
     a = db.execute(delete(Asset).where(Asset.site_id.like(f"{DEMO_PREFIX}%"))).rowcount
     # The CVEs are real, so only drop alerts that cover nothing but demo sites
     al = 0

@@ -106,6 +106,27 @@ Use `vertex` for production. `aistudio` is a stopgap: on a key with no Cloud Bil
 
 Either way, only role, OS release, package, version & CVE leave the network; MACs, IPs, hostnames & store IDs are stripped and a final check blocks the request if any remain.
 
+## Cisco Meraki firmware and quarantine
+
+Set `MERAKI_API_KEY` and `MERAKI_ORG_ID` in `.env`. At the start of each intel refresh the hub reads
+every Meraki device in the organisation (`GET /organizations/{org}/devices`), turns its firmware string
+into a CPE (`wireless-29-5-1` becomes `cpe:2.3:o:cisco:meraki_mr_firmware:29.5.1`) and stores it as an
+approved asset at the site its network maps to. NVD ranges for those CPEs are fetched in the same run,
+so MX, MS and MR firmware is matched like any other device. Meraki gear is never nmap- or SSH-scanned.
+
+Quarantine works on client devices, not on the Meraki gear itself. A request comes from the store page
+(**Quarantine…** on an approved device) or from the nightly cycle, which proposes one for every device
+with an open CISA KEV finding. Requests wait on the **Quarantine** page. Only when an admin approves
+one does the hub call `PUT /networks/{net}/clients/{mac}/policy` with `Blocked`, or with
+`MERAKI_QUARANTINE_GROUP_POLICY_ID` if set. **Release** sets the policy back to `Normal`. Every request,
+decision and release goes to the audit log. Sites starting `DEMO-` never call Meraki.
+
+Before relying on it at a real store, approve one request against a test client and check the client's
+policy in the Meraki dashboard. Client policies apply where the MX or MR sees the client; a device on
+an MS-only network with no MX in its path isn't stopped by them.
+
+AEGIS doesn't push firmware or patches. Fixes stay with the vendor tools or the RMM (NinjaOne).
+
 ## PCI DSS 11.3.1.2 report
 
 `GET /api/v1/compliance/pci-exception-log` exports a CSV with a "PCI 11.3.1.2 Status" column. Only `EXCEPTION` rows are real exceptions: devices that can't accept credentials, such as printers. `GAP` rows are in-scope systems that accept credentials but have no successful authenticated scan; fix those, an assessor won't accept them as exceptions. The other values are `OUT OF SCOPE` (BYOD), `EXCLUDED BY POLICY` (needs a documented compensating control) and `UNCLASSIFIED` (approve & classify first).

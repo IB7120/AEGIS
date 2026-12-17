@@ -8,6 +8,7 @@ import Topology from "./pages/Topology";
 import Sites from "./pages/Sites";
 import Site from "./pages/Site";
 import AssetsPage from "./pages/Assets";
+import Quarantine from "./pages/Quarantine";
 
 function LoginForm({ onLogin }: { onLogin: (username: string) => void }) {
   const [username, setUsername] = useState("");
@@ -123,6 +124,7 @@ const TITLES: Record<string, string> = {
   topology: "Site topology",
   assets: "Asset inventory",
   approvals: "Approval queue",
+  quarantine: "Quarantine",
 };
 
 function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
@@ -170,6 +172,9 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
     case "assets":
       content = <AssetsPage key={hash} fleet={fleet} />;
       break;
+    case "quarantine":
+      content = <Quarantine key={hash} fleet={fleet} />;
+      break;
     case "topology":
       content = <Topology fleet={fleet} />;
       break;
@@ -201,6 +206,10 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
             <NavItem to="assets" label="Inventory" active={page === "assets"} />
             <NavItem to="approvals" label="Approval queue" active={page === "approvals"} count={fleet.pending.length}
               countTone="border-sev-medium/70 text-sev-medium" />
+          </NavGroup>
+          <NavGroup title="Respond">
+            <NavItem to="quarantine" label="Quarantine" active={page === "quarantine"} count={fleet.quarantinePending.length}
+              countTone="border-sev-high/70 text-sev-high" />
           </NavGroup>
           <NavGroup title="Compliance">
             <a href="/api/v1/compliance/pci-exception-log" className="block px-4 py-2 text-sm text-ink-muted hover:bg-panel-2/60 hover:text-ink">

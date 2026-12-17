@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { getJson, Unauthorized, type Alert, type Asset, type SiteSummary } from "./api";
+import { getJson, Unauthorized, type Alert, type Asset, type QuarantineRequest, type SiteSummary } from "./api";
 
 export interface Fleet {
   alerts: Alert[];
   pending: Asset[];
   sites: SiteSummary[];
+  quarantinePending: QuarantineRequest[];
   loaded: boolean;
   error: string | null;
   lastLoaded: Date | null;
@@ -18,17 +19,20 @@ export function useFleet(onUnauthorized: () => void): Fleet {
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [pending, setPending] = useState<Asset[]>([]);
   const [sites, setSites] = useState<SiteSummary[]>([]);
+  const [quarantinePending, setQuarantinePending] = useState<QuarantineRequest[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastLoaded, setLastLoaded] = useState<Date | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      const [a, p, s] = await Promise.all([
+      const [a, p, s, q] = await Promise.all([
         getJson<Alert[]>("/api/v1/alerts"),
         getJson<Asset[]>("/api/v1/assets?status=PENDING_APPROVAL"),
         getJson<SiteSummary[]>("/api/v1/sites"),
+        getJson<QuarantineRequest[]>("/api/v1/quarantine?status=PENDING"),
       ]);
+      setQuarantinePending(q);
       setAlerts(a);
       setPending(p);
       setSites(s);
@@ -48,5 +52,5 @@ export function useFleet(onUnauthorized: () => void): Fleet {
     return () => window.clearInterval(timer);
   }, [refresh]);
 
-  return { alerts, pending, sites, loaded, error, lastLoaded, refresh };
+  return { alerts, pending, sites, quarantinePending, loaded, error, lastLoaded, refresh };
 }

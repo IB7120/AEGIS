@@ -57,8 +57,17 @@ def _http() -> httpx.Client:
 def refresh_intel() -> dict:
     """KEV, distro advisories and NVD ranges for everything the fleet runs."""
     from app import pipeline
+    from app.meraki import service as meraki
 
     with _session() as db, _http() as client:
+        # Meraki firmware first, so this run already fetches NVD ranges for it
+        try:
+            meraki_result = meraki.run_sync(db)
+            db.commit()
+        except Exception as exc:          # a Meraki outage must not stop the cycle
+            log.warning("Meraki sync failed, keeping the last firmware inventory: %s", exc)
+            db.rollback()
+            meraki_result = {"error": str(exc)[:200]}
         packages, cpes = pipeline.fleet_inventory(db)
         result = {"kev": pipeline.refresh_kev(db, client)}
         db.commit()
@@ -68,6 +77,7 @@ def refresh_intel() -> dict:
         db.commit()
         result["msrc"] = pipeline.refresh_windows_advisories(db, client, pipeline.windows_products(db))
         db.commit()
+        result["meraki"] = meraki_result
     log.info("Threat intel refreshed: %s", result)
     return result
 
@@ -174,12 +184,16 @@ def evaluate_and_alert() -> dict:
             db.rollback()
         changes = pipeline.rebuild_alerts(db)
         db.commit()
+        from app.meraki.service import propose_for_kev
+        proposed = propose_for_kev(db)     # proposals only; an admin approves each one
+        db.commit()
         sent = notify_changes(db, changes, client)
         db.commit()
         for alert, _ in changes:
             if settings.llm_enabled and alert.severity in ("CRITICAL", "HIGH"):
                 generate_remediation.delay(alert.id)
-    return {"open_findings": open_total, "alert_changes": len(changes), "notifications": sent}
+    return {"open_findings": open_total, "alert_changes": len(changes), "notifications": sent,
+            "quarantine_proposed": proposed}
 
 
 @celery.task(autoretry_for=(httpx.HTTPError,), retry_backoff=60, max_retries=3)
@@ -206,9 +220,12 @@ def refresh_kev_and_realert() -> dict:
         db.commit()
         changes = pipeline.rebuild_alerts(db)
         db.commit()
+        from app.meraki.service import propose_for_kev
+        proposed = propose_for_kev(db)     # proposals only; an admin approves each one
+        db.commit()
         sent = notify_changes(db, changes, client)
         db.commit()
-    return {"alert_changes": len(changes), "notifications": sent}
+    return {"alert_changes": len(changes), "notifications": sent, "quarantine_proposed": proposed}
 
 
 @celery.task
