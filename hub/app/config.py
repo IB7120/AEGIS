@@ -25,6 +25,11 @@ class Settings(BaseSettings):
     # Auth: signs admin session cookies. Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"
     secret_key: str = Field(..., min_length=32)
     session_ttl_minutes: int = 480
+    # A session nobody has used for this long ends, whatever its TTL says
+    session_idle_minutes: int = 60
+    # true = every login needs a TOTP code; users without one are refused until enrolled
+    # (python -m app.manage enable-mfa <user>). Users who enrolled always need it.
+    require_mfa: bool = False
     # Keep True in production; the cookie then only travels over HTTPS
     cookie_secure: bool = True
     # Store agents must present a client certificate whose CN is their SITE_ID

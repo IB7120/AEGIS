@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.auth import (
-    SESSION_COOKIE, issue_session, require_admin, require_agent, verify_password,
+    SESSION_COOKIE, check_totp, issue_session, require_admin, require_agent, require_analyst,
+    require_full_admin, revoke_session, verify_password,
 )
 from app.database import (
     AdminUser, AgentToken, AlertStatus, ApprovalStatus, Asset, AssetRole, AuditEvent, CveIntel, Finding,
@@ -25,7 +26,34 @@ from app.gatekeeper.profile import profile
 from app.scanner.auth_readonly import generate_pci_exception_log_csv
 from app.overwatch.api import router as overwatch_router
 
-app = FastAPI(title="AEGIS Retail Security Hub API", version="1.1.0")
+# No /docs, /redoc or /openapi.json: a map of every endpoint helps an attacker more than anyone else
+app = FastAPI(title="AEGIS Retail Security Hub API", version="1.1.0",
+              docs_url=None, redoc_url=None, openapi_url=None)
+
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+# Agents authenticate with a bearer token, not a cookie, so a forged browser request can't use them
+CSRF_EXEMPT = {"/api/v1/ingest/passive"}
+
+
+@app.middleware("http")
+async def csrf_guard(request: Request, call_next):
+    """Every state-changing call must carry X-Requested-With: aegis, & any Origin must be ours.
+
+    SameSite=Strict already stops other sites. This also stops a page on a sibling subdomain
+    (same site, so SameSite doesn't apply), & plain HTML forms, which can't set custom headers.
+    A cross-origin script that tries to set the header triggers a CORS preflight the hub never
+    answers."""
+    from fastapi.responses import JSONResponse
+    from urllib.parse import urlsplit
+
+    if request.method not in SAFE_METHODS and request.url.path not in CSRF_EXEMPT:
+        if request.headers.get("x-requested-with") != "aegis":
+            return JSONResponse({"detail": "Missing X-Requested-With header"}, status_code=403)
+        origin = request.headers.get("origin")
+        host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]")
+        if origin and (urlsplit(origin).hostname or "") != host:
+            return JSONResponse({"detail": "Cross-origin request refused"}, status_code=403)
+    return await call_next(request)
 app.include_router(overwatch_router)
 
 from app.meraki.api import router as meraki_router  # noqa: E402
@@ -102,8 +130,9 @@ class BulkApproveRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    username: str
-    password: str
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=1024)
+    otp: Optional[str] = Field(None, max_length=10)
 
 
 class AssetOut(BaseModel):
@@ -152,7 +181,9 @@ def _merge_classification(asset: Asset, result: ClassificationResult) -> None:
         _apply_classification(asset, result)
 
 
-LOGIN_MAX_FAILURES = 5
+LOGIN_MAX_FAILURES = 5           # one username from one IP
+LOGIN_USER_MAX_FAILURES = 25     # one username from anywhere (a botnet guessing one account)
+LOGIN_IP_MAX_FAILURES = 20       # one IP across usernames (password spraying)
 LOGIN_LOCK_MINUTES = 15
 
 
@@ -162,55 +193,86 @@ def _client_ip(request: Request) -> Optional[str]:
     return request.headers.get("x-real-ip") or (request.client.host if request.client else None)
 
 
-def _recent_failures(db: Session, username: str) -> int:
-    """Failed logins for this username in the lock window, since its last success."""
+def _failures(db: Session, since: datetime, username: Optional[str] = None, ip: Optional[str] = None) -> int:
+    q = select(func.count(AuditEvent.id)).where(AuditEvent.action == "login_failed", AuditEvent.at > since)
+    if username is not None:
+        q = q.where(AuditEvent.actor == username)
+    if ip is not None:
+        q = q.where(AuditEvent.client_ip == ip)
+    return db.scalar(q) or 0
+
+
+def _login_locked(db: Session, username: str, ip: Optional[str]) -> bool:
+    """Locks are per username+IP first. The old lock was per username only, so anyone who
+    could reach the login page could keep 'admin' locked out with 5 bad guesses every 15
+    minutes. Now that takes 25 tries from several addresses, and nginx allows each address
+    10 a minute. A success resets the username's counts."""
     since = datetime.now(timezone.utc) - timedelta(minutes=LOGIN_LOCK_MINUTES)
     last_ok = db.scalar(select(func.max(AuditEvent.at)).where(
         AuditEvent.actor == username, AuditEvent.action == "login_ok"))
-    if last_ok is not None:
-        if last_ok.tzinfo is None:
-            last_ok = last_ok.replace(tzinfo=timezone.utc)
-        since = max(since, last_ok)
-    return db.scalar(select(func.count(AuditEvent.id)).where(
-        AuditEvent.actor == username, AuditEvent.action == "login_failed", AuditEvent.at > since)) or 0
+    user_since = max(since, _aware(last_ok)) if last_ok is not None else since
+    return (_failures(db, user_since, username=username, ip=ip) >= LOGIN_MAX_FAILURES
+            or _failures(db, user_since, username=username) >= LOGIN_USER_MAX_FAILURES
+            or (ip is not None and _failures(db, since, ip=ip) >= LOGIN_IP_MAX_FAILURES))
+
+
+def _login_failed(db: Session, username: str, ip: Optional[str], why: str) -> HTTPException:
+    # Separate session: the request session rolls back when we raise
+    with Session(bind=db.get_bind()) as log_db:
+        audit(log_db, username, "login_failed", client_ip=ip, reason=why)
+        log_db.commit()
+    return HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid username, password or code")
 
 
 @app.post("/api/v1/auth/login")
 def login(req: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     ip = _client_ip(request)
-    username = req.username[:64]
+    username = req.username
     # Lockout lives in Postgres so all 4 uvicorn workers share the same count
-    if _recent_failures(db, username) >= LOGIN_MAX_FAILURES:
+    if _login_locked(db, username, ip):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
                             f"Too many failed logins. Try again in {LOGIN_LOCK_MINUTES} minutes.")
     user = db.scalars(select(AdminUser).where(AdminUser.username == username)).one_or_none()
-    if user is None or not user.is_active or not verify_password(req.password, user.password_hash):
-        # Separate session: the request session rolls back when we raise
-        with Session(bind=db.get_bind()) as log_db:
-            audit(log_db, username, "login_failed", client_ip=ip)
-            log_db.commit()
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid username or password")
-    audit(db, user.username, "login_ok", client_ip=ip)
+    # verify_password runs scrypt even for unknown users, so timing doesn't reveal real usernames
+    ok = verify_password(req.password, user.password_hash if user else None)
+    if user is None or not user.is_active or not ok:
+        raise _login_failed(db, username, ip, "password")
+    if user.totp_secret:
+        if not req.otp:
+            # Right password, no code yet: not a failure, the dashboard asks for the code
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "mfa_required")
+        if not check_totp(user, req.otp.strip()):
+            raise _login_failed(db, username, ip, "totp")
+    elif settings.require_mfa:
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "This hub requires a second factor. Ask an admin to run: "
+                            f"python -m app.manage enable-mfa {user.username}")
+    audit(db, user.username, "login_ok", client_ip=ip, mfa=bool(user.totp_secret))
+    token = issue_session(db, user.username, ip, request.headers.get("user-agent"))
     response.set_cookie(
         SESSION_COOKIE,
-        issue_session(user.username),
+        token,
         max_age=settings.session_ttl_minutes * 60,
         httponly=True,
         secure=settings.cookie_secure,
         samesite="strict",
+        path="/",
     )
-    return {"username": user.username}
+    return {"username": user.username, "role": user.role}
 
 
 @app.post("/api/v1/auth/logout")
-def logout(response: Response):
-    response.delete_cookie(SESSION_COOKIE)
+def logout(request: Request, response: Response, db: Session = Depends(get_db)):
+    # Ends the session on the server too: a copied cookie stops working at the same moment
+    revoke_session(db, request.cookies.get(SESSION_COOKIE, ""))
+    response.delete_cookie(SESSION_COOKIE, path="/", secure=settings.cookie_secure, httponly=True,
+                           samesite="strict")
     return {"ok": True}
 
 
 @app.get("/api/v1/auth/me")
 def me(admin: AdminUser = Depends(require_admin)):
-    return {"username": admin.username}
+    return {"username": admin.username, "role": admin.role, "mfa": bool(admin.totp_secret)}
 
 
 @app.post("/api/v1/ingest/passive")
@@ -453,7 +515,7 @@ def list_findings(
 def day1_bulk_approve(
     req: BulkApproveRequest,
     request: Request,
-    admin: AdminUser = Depends(require_admin),
+    admin: AdminUser = Depends(require_analyst),
     db: Session = Depends(get_db),
 ):
     """Day-1 Bulk-Approve workflow for initial multi-site onboarding."""
@@ -529,7 +591,7 @@ def set_alert_status(
     alert_id: int,
     body: AlertStatusIn,
     request: Request,
-    admin: AdminUser = Depends(require_admin),
+    admin: AdminUser = Depends(require_analyst),
     db: Session = Depends(get_db),
 ):
     alert = db.get(FleetAlert, alert_id)
@@ -588,7 +650,7 @@ def health():
 
 
 @app.get("/api/v1/audit")
-def audit_log(limit: int = 200, _admin: AdminUser = Depends(require_admin), db: Session = Depends(get_db)):
+def audit_log(limit: int = 200, _admin: AdminUser = Depends(require_full_admin), db: Session = Depends(get_db)):
     rows = db.scalars(select(AuditEvent).order_by(AuditEvent.id.desc()).limit(min(max(limit, 1), 1000))).all()
     return [{"at": r.at.isoformat() if r.at else None, "actor": r.actor, "action": r.action,
              "target": r.target, "client_ip": r.client_ip, "detail": r.detail or {}} for r in rows]
@@ -597,7 +659,7 @@ def audit_log(limit: int = 200, _admin: AdminUser = Depends(require_admin), db: 
 @app.get("/api/v1/compliance/pci-exception-log")
 def export_pci_exception_log(
     request: Request,
-    admin: AdminUser = Depends(require_admin),
+    admin: AdminUser = Depends(require_analyst),
     db: Session = Depends(get_db),
 ):
     assets = list(db.scalars(select(Asset)).all())

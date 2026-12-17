@@ -198,6 +198,28 @@ class AdminUser(Base):
     password_hash = Column(String(255), nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
+    # viewer: read only. analyst: approve devices, set alert status, ask for quarantine.
+    # admin: also approve/release quarantine and read the audit log.
+    role = Column(String(16), default="admin", server_default="admin", nullable=False)
+    # TOTP second factor, encrypted with a key derived from SECRET_KEY; NULL = not enrolled
+    totp_secret = Column(String(255), nullable=True)
+    totp_last_counter = Column(Integer, nullable=True)   # stops a code being used twice
+
+
+class AdminSession(Base):
+    """A dashboard login. The cookie holds a random token; only its SHA-256 is stored here,
+    so logout, password changes & disabling a user end the session for real."""
+    __tablename__ = "admin_sessions"
+
+    id = Column(Integer, primary_key=True)
+    token_sha256 = Column(String(64), unique=True, index=True, nullable=False)
+    username = Column(String(64), index=True, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    last_seen_at = Column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    client_ip = Column(String(45), nullable=True)
+    user_agent = Column(String(255), nullable=True)
 
 
 _engine_lock = threading.Lock()

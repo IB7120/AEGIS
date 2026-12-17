@@ -1,6 +1,12 @@
 """Admin CLI, run inside the hub container.
 
-  python -m app.manage create-admin <username>        (prompts for a password)
+  python -m app.manage create-admin <username> [viewer|analyst|admin]   (prompts for a password)
+  python -m app.manage set-password <username>        (ends that user's sessions)
+  python -m app.manage set-role <username> <viewer|analyst|admin>
+  python -m app.manage enable-mfa <username>          (prints the TOTP secret and QR link once)
+  python -m app.manage disable-mfa <username>
+  python -m app.manage disable-admin <username>       (blocks login and ends every session)
+  python -m app.manage revoke-sessions <username>     (signs the user out everywhere)
   python -m app.manage create-agent-token <SITE_ID>   (prints the token once)
   python -m app.manage revoke-agent-tokens <SITE_ID>
   python -m app.manage seed-demo                       (sample stores, findings & alerts)
@@ -17,7 +23,8 @@ import sys
 
 from sqlalchemy import select, update
 
-from app.auth import create_agent_token, hash_password
+from app.auth import (ROLES, create_agent_token, hash_password, new_totp_secret, otpauth_uri,
+                      revoke_user_sessions, seal_totp)
 from app.database import AdminUser, AgentToken, audit, get_sessionmaker
 
 MIN_PASSWORD_LEN = 14
@@ -41,26 +48,75 @@ def main(argv: list[str]) -> int:
         with get_sessionmaker()() as db:
             print((demo.seed if argv[0] == "seed-demo" else demo.clear)(db))
         return 0
-    if len(argv) != 2:
+    if len(argv) == 3 and argv[0] in ("create-admin", "set-role"):
+        if argv[2] not in ROLES:
+            print(f"Role must be one of: {', '.join(ROLES)}")
+            return 2
+    elif len(argv) != 2:
         print(__doc__)
         return 2
-    command, arg = argv
+    command, arg = argv[0], argv[1]
     with get_sessionmaker()() as db:
+        user = db.scalars(select(AdminUser).where(AdminUser.username == arg)).first()
+        if command in ("set-password", "set-role", "enable-mfa", "disable-mfa", "disable-admin",
+                       "revoke-sessions") and user is None:
+            print(f"No admin called {arg}.")
+            return 1
         if command == "create-admin":
-            password = os.environ.get("DCC_ADMIN_PASSWORD") or getpass.getpass("Password: ")
-            if len(password) < MIN_PASSWORD_LEN:
-                print(f"Password must be at least {MIN_PASSWORD_LEN} characters.")
+            password = _read_password()
+            if password is None:
                 return 1
-            if "DCC_ADMIN_PASSWORD" not in os.environ and getpass.getpass("Repeat: ") != password:
-                print("Passwords don't match.")
-                return 1
-            if db.scalars(select(AdminUser).where(AdminUser.username == arg)).first():
+            if user is not None:
                 print(f"Admin {arg} already exists.")
                 return 1
-            db.add(AdminUser(username=arg, password_hash=hash_password(password)))
-            audit(db, "cli", "admin_created", target=arg)
+            role = argv[2] if len(argv) == 3 else "admin"
+            db.add(AdminUser(username=arg, password_hash=hash_password(password), role=role))
+            audit(db, "cli", "admin_created", target=arg, role=role)
             db.commit()
-            print(f"Created admin {arg}.")
+            print(f"Created {role} {arg}.")
+        elif command == "set-password":
+            password = _read_password()
+            if password is None:
+                return 1
+            user.password_hash = hash_password(password)
+            ended = revoke_user_sessions(db, arg)
+            audit(db, "cli", "admin_password_set", target=arg, sessions_ended=ended)
+            db.commit()
+            print(f"Password changed for {arg}; ended {ended} session(s).")
+        elif command == "set-role":
+            if len(argv) != 3:
+                print(__doc__)
+                return 2
+            old, user.role = user.role, argv[2]
+            ended = revoke_user_sessions(db, arg)
+            audit(db, "cli", "admin_role_set", target=arg, old=old, new=user.role, sessions_ended=ended)
+            db.commit()
+            print(f"{arg} is now {user.role}; ended {ended} session(s).")
+        elif command == "enable-mfa":
+            secret = new_totp_secret()
+            user.totp_secret, user.totp_last_counter = seal_totp(secret), None
+            ended = revoke_user_sessions(db, arg)
+            audit(db, "cli", "admin_mfa_enabled", target=arg, sessions_ended=ended)
+            db.commit()
+            print(f"TOTP enabled for {arg}. Add it to an authenticator app now; it isn't shown again.")
+            print(f"  Secret: {secret}")
+            print(f"  Link:   {otpauth_uri(arg, secret)}")
+        elif command == "disable-mfa":
+            user.totp_secret, user.totp_last_counter = None, None
+            audit(db, "cli", "admin_mfa_disabled", target=arg)
+            db.commit()
+            print(f"TOTP removed for {arg}.")
+        elif command == "disable-admin":
+            user.is_active = False
+            ended = revoke_user_sessions(db, arg)
+            audit(db, "cli", "admin_disabled", target=arg, sessions_ended=ended)
+            db.commit()
+            print(f"{arg} can no longer log in; ended {ended} session(s).")
+        elif command == "revoke-sessions":
+            ended = revoke_user_sessions(db, arg)
+            audit(db, "cli", "admin_sessions_revoked", target=arg, count=ended)
+            db.commit()
+            print(f"Ended {ended} session(s) for {arg}.")
         elif command == "create-agent-token":
             token = create_agent_token(db, arg)
             audit(db, "cli", "agent_token_created", target=arg)
@@ -75,6 +131,17 @@ def main(argv: list[str]) -> int:
             print(__doc__)
             return 2
     return 0
+
+
+def _read_password() -> str | None:
+    password = os.environ.get("DCC_ADMIN_PASSWORD") or getpass.getpass("Password: ")
+    if len(password) < MIN_PASSWORD_LEN:
+        print(f"Password must be at least {MIN_PASSWORD_LEN} characters.")
+        return None
+    if "DCC_ADMIN_PASSWORD" not in os.environ and getpass.getpass("Repeat: ") != password:
+        print("Passwords don't match.")
+        return None
+    return password
 
 
 if __name__ == "__main__":
