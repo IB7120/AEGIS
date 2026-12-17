@@ -83,7 +83,7 @@ def observation_from_packet(pkt) -> dict | None:
             ip = opts.get("requested_addr") or (bootp.ciaddr if bootp.ciaddr != "0.0.0.0" else "0.0.0.0")
             prl = opts.get("param_req_list")
             fingerprint = ",".join(str(x) for x in prl) if isinstance(prl, (list, tuple)) else None
-            hostname = _decode(opts["hostname"]) if "hostname" in opts else None
+            hostname = _decode(opts["hostname"])[:253] if "hostname" in opts else None
             return {**base, "source": "DHCP", "mac_address": mac, "ip_address": str(ip),
                     "dhcp_fingerprint": fingerprint, "hostname": hostname}
         if bootp.op == 2 and msg_type == DHCP_ACK and bootp.yiaddr != "0.0.0.0":
@@ -96,14 +96,14 @@ def observation_from_packet(pkt) -> dict | None:
         answers = dns.an if isinstance(dns.an, list) else [dns.an[i] for i in range(dns.ancount or 0)]
         for rr in answers or []:
             if isinstance(rr, DNSRR) and rr.rrname:
-                services.append(_decode(rr.rrname).rstrip("."))
+                services.append(_decode(rr.rrname).rstrip(".")[:128])
         if not services:
             return None
         ip = pkt[IP].src if pkt.haslayer(IP) else (pkt[IPv6].src if pkt.haslayer(IPv6) else None)
         if not ip:
             return None
         return {**base, "source": "MDNS", "mac_address": pkt[Ether].src.upper(), "ip_address": ip,
-                "mdns_services": sorted(set(services))}
+                "mdns_services": sorted(set(services))[:32]}   # the hub's per-report limits
     return None
 
 
@@ -137,6 +137,11 @@ def _post(obs: dict) -> bool:
         # A bad token or certificate won't fix itself by retrying; drop it and say so loudly
         logger.error("Hub rejected this agent for %s (%s: %s). Check AGENT_API_TOKEN, SITE_ID and "
                      "the client certificate in AGENT_CERT_FILE.", SITE_ID, resp.status_code, resp.text[:200])
+        return True
+    if resp.status_code == 422:
+        # The hub refused a malformed field (a crafted hostname, say). Retrying sends the same bytes,
+        # so drop it rather than let it sit in the retry queue
+        logger.warning("Hub refused the report for %s as malformed: %s", obs["mac_address"], resp.text[:200])
         return True
     if resp.status_code >= 300:
         logger.warning("Hub returned %s for %s; queued", resp.status_code, obs["mac_address"])

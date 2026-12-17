@@ -1,9 +1,12 @@
+import ipaddress
 import logging
+import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -37,14 +40,60 @@ UNKNOWN_IP = "0.0.0.0"
 log = logging.getLogger("dcc.api")
 
 
+_MAC = re.compile(r"^[0-9A-Fa-f]{2}([:-]?)[0-9A-Fa-f]{2}(?:\1[0-9A-Fa-f]{2}){4}$")
+
+
+def clean_text(value: Optional[str]) -> Optional[str]:
+    """Drop control & invisible format characters (newlines, RTL overrides, zero-width joiners).
+
+    Hostnames & mDNS names come off the wire, so anyone on a store LAN picks them. They end up
+    in the dashboard, Teams/Slack alerts & CSV exports, where a newline or bidi override can
+    forge extra lines or disguise text."""
+    if value is None:
+        return None
+    out = "".join(ch for ch in value if unicodedata.category(ch)[0] != "C").strip()
+    return out or None
+
+
 class PassiveObservationIn(BaseModel):
-    site_id: str
-    ip_address: str
-    mac_address: str
-    hostname: Optional[str] = None
-    vlan_id: Optional[int] = None
-    dhcp_fingerprint: Optional[str] = None
-    mdns_services: Optional[List[str]] = None
+    """One sighting from a store agent. Every field is checked: a stolen store box or a device
+    announcing a crafted name must not get odd strings into the database."""
+    site_id: str = Field(pattern=r"^[A-Za-z0-9._-]{1,64}$")
+    ip_address: str = Field(max_length=45)
+    mac_address: str = Field(max_length=17)
+    hostname: Optional[str] = Field(None, max_length=253)
+    vlan_id: Optional[int] = Field(None, ge=0, le=4095)
+    dhcp_fingerprint: Optional[str] = Field(None, max_length=255)
+    mdns_services: Optional[List[Annotated[str, StringConstraints(max_length=128)]]] = Field(None, max_length=32)
+
+    @field_validator("ip_address")
+    @classmethod
+    def _ip(cls, v: str) -> str:
+        try:
+            return str(ipaddress.ip_address(v.strip()))
+        except ValueError:
+            raise ValueError("not an IPv4 or IPv6 address") from None
+
+    @field_validator("mac_address")
+    @classmethod
+    def _mac(cls, v: str) -> str:
+        v = v.strip()
+        if not _MAC.match(v):
+            raise ValueError("not a MAC address")
+        digits = re.sub(r"[^0-9A-Fa-f]", "", v).upper()
+        return ":".join(digits[i:i + 2] for i in range(0, 12, 2))
+
+    @field_validator("hostname", "dhcp_fingerprint")
+    @classmethod
+    def _text(cls, v: Optional[str]) -> Optional[str]:
+        return clean_text(v)
+
+    @field_validator("mdns_services")
+    @classmethod
+    def _services(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        if v is None:
+            return None
+        return [s for s in (clean_text(x) for x in v) if s]
 
 
 class BulkApproveRequest(BaseModel):
@@ -180,11 +229,16 @@ def ingest_passive(
         verified = request.headers.get("x-agent-cert-verify") == "SUCCESS"
         if not verified or request.headers.get("x-agent-cert-cn") != obs.site_id:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Client certificate for this site_id required")
-    mac = obs.mac_address.strip().upper().replace("-", ":")
+    mac = obs.mac_address
+    now = datetime.now(timezone.utc)
+    known = db.scalar(select(Asset.id).where(Asset.site_id == obs.site_id, Asset.mac_address == mac))
+    if known is None and _new_devices_last_hour(db, obs.site_id, now) >= settings.ingest_new_devices_per_site_hour:
+        log.warning("Site %s hit %s new devices in an hour; refusing %s", obs.site_id,
+                    settings.ingest_new_devices_per_site_hour, mac)
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many new devices from this site this hour")
     # ARP and DHCP for a new device often arrive in the same millisecond. Insert-if-absent
     # makes the second one a no-op instead of a unique-constraint 500, and the row lock
     # below makes the two merges run one after the other so neither loses fields.
-    now = datetime.now(timezone.utc)
     created = db.execute(
         _insert_ignore(db, Asset).values(site_id=obs.site_id, mac_address=mac, ip_address=obs.ip_address,
                                      status=ApprovalStatus.PENDING_APPROVAL, first_seen=now, last_seen=now)
@@ -196,8 +250,9 @@ def ingest_passive(
     is_new = created == 1
 
     # Merge what this observation adds; never overwrite known facts with blanks
-    if obs.ip_address and obs.ip_address != UNKNOWN_IP:
-        asset.ip_address = obs.ip_address
+    if is_new:
+        asset.ip_seen_at = now
+    ip_event = _merge_ip(asset, obs.ip_address, now)
     if obs.hostname:
         asset.hostname = obs.hostname
     if obs.vlan_id is not None:
@@ -221,7 +276,75 @@ def ingest_passive(
     db.flush()
     if is_new and _is_rogue_candidate(db, asset):
         _queue_rogue_alert(asset)
+    if ip_event is not None:
+        kind, old_ip, new_ip = ip_event
+        audit(db, f"agent:{agent.site_id}", f"asset_ip_{kind}", f"asset:{asset.id}",
+              client_ip=_client_ip(request), mac=mac, old_ip=old_ip, new_ip=new_ip)
+        if kind == "conflict":
+            _queue_ip_conflict_alert(asset, old_ip, new_ip)
     return {"asset_id": asset.id, "status": asset.status, "role": asset.role}
+
+
+def _aware(dt: Optional[datetime]) -> Optional[datetime]:
+    return dt.replace(tzinfo=timezone.utc) if dt is not None and dt.tzinfo is None else dt
+
+
+def _new_devices_last_hour(db: Session, site_id: str, now: datetime) -> int:
+    return db.scalar(select(func.count(Asset.id)).where(
+        Asset.site_id == site_id, Asset.first_seen >= now - timedelta(hours=1))) or 0
+
+
+def _merge_ip(asset: Asset, ip: str, now: datetime) -> Optional[tuple[str, str, str]]:
+    """Decide whether a reported IP may become the asset's scan target.
+
+    Anyone on a store LAN can send an ARP packet claiming an approved PC's MAC at an IP they
+    own. If the hub took that at face value, the next nightly scan would fingerprint the
+    attacker's machine, & a fake vulnerable banner there could get the real PC quarantined.
+
+    Unapproved devices aren't scanned, so their IP updates straight away. For approved ones a
+    new IP only takes over once it has been reported for IP_MOVE_CONFIRM_MINUTES & the old IP
+    has gone quiet since. If the old IP keeps answering while a new one claims the same MAC,
+    that's a conflict: the scan target stays put & admins are told.
+
+    Returns ("moved" | "conflict", old_ip, new_ip) when something worth recording happened."""
+    if not ip or ip == UNKNOWN_IP:
+        return None
+    current = asset.ip_address
+    if asset.status != ApprovalStatus.APPROVED or not current or current == UNKNOWN_IP:
+        asset.ip_address, asset.ip_seen_at = ip, now
+        asset.pending_ip = asset.pending_ip_since = None
+        return None
+    pending_since = _aware(asset.pending_ip_since)
+    if ip == current:
+        asset.ip_seen_at = now
+        if asset.pending_ip and pending_since is not None:
+            claimed = asset.pending_ip
+            asset.pending_ip = asset.pending_ip_since = None
+            last = _aware(asset.ip_conflict_at)
+            asset.ip_conflict_at = now
+            # One alert per asset every 6 hours, however long the fight goes on
+            if last is None or now - last > timedelta(hours=6):
+                return "conflict", current, claimed
+        return None
+    if asset.pending_ip != ip or pending_since is None:
+        asset.pending_ip, asset.pending_ip_since = ip, now
+        return None
+    seen = _aware(asset.ip_seen_at)
+    if now - pending_since >= timedelta(minutes=settings.ip_move_confirm_minutes) and (
+            seen is None or seen < pending_since):
+        asset.ip_address, asset.ip_seen_at, asset.ip_changed_at = ip, now, now
+        asset.pending_ip = asset.pending_ip_since = None
+        return "moved", current, ip
+    return None
+
+
+def _queue_ip_conflict_alert(asset: Asset, old_ip: str, new_ip: str) -> None:
+    try:
+        from app.celery_app import notify_ip_conflict
+
+        notify_ip_conflict.delay(asset.site_id, asset.mac_address, old_ip, new_ip, asset.hostname)
+    except Exception as exc:  # noqa: BLE001 - alerting trouble must never block ingest
+        log.warning("Could not queue IP conflict alert for %s: %s", asset.mac_address, exc)
 
 
 def _insert_ignore(db: Session, model):
