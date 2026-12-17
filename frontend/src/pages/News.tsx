@@ -49,12 +49,13 @@ const KIND_LABEL: Record<NewsSource["kind"], string> = {
 };
 const KINDS = Object.keys(KIND_LABEL) as NewsSource["kind"][];
 
-const VIEWS: { id: "all" | "touches" | "fleet"; label: string }[] = [
-  { id: "all", label: "Everything" },
-  { id: "touches", label: "Touches our fleet" },
-  { id: "fleet", label: "Open on our devices" },
+// Two tabs: what touches the devices on our network, and everything else
+type Tab = "relevant" | "other";
+const TABS: { id: Tab; label: string }[] = [
+  { id: "relevant", label: "Relevant to our network" },
+  { id: "other", label: "Other news" },
 ];
-type View = (typeof VIEWS)[number]["id"];
+const RELEVANCE_ORDER: Record<Relevance, number> = { fleet: 0, product: 1, none: 2 };
 
 const DAY_OPTIONS = [1, 7, 14, 30, 45];
 
@@ -66,6 +67,7 @@ function rowEdge(item: NewsItem): string {
   if (item.fleet && item.kev_cves.some((c) => item.fleet!.cves.includes(c))) return "border-l-sev-critical";
   if (item.fleet) return "border-l-sev-high";
   if (item.kev_cves.length) return "border-l-sev-medium";
+  if (item.relevance === "product") return "border-l-accent";
   return "border-l-transparent";
 }
 
@@ -132,7 +134,8 @@ export default function News({ onLogout }: { onLogout?: () => void }) {
   const [data, setData] = useState<NewsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [days, setDays] = useState(() => Number(initial.get("days")) || 14);
-  const [view, setView] = useState<View>(() => (VIEWS.some((v) => v.id === initial.get("view")) ? initial.get("view") as View : "all"));
+  const [tab, setTab] = useState<Tab>(() => (initial.get("tab") === "other" ? "other" : "relevant"));
+  const [fleetOnly, setFleetOnly] = useState(() => initial.get("fleet") === "1");
   const [source, setSource] = useState(() => initial.get("source") ?? "");
   const [q, setQ] = useState(() => initial.get("q") ?? "");
   const [refreshing, setRefreshing] = useState(false);
@@ -156,12 +159,13 @@ export default function News({ onLogout }: { onLogout?: () => void }) {
 
   useEffect(() => {
     const p = new URLSearchParams();
-    if (view !== "all") p.set("view", view);
+    if (tab !== "relevant") p.set("tab", tab);
+    if (fleetOnly) p.set("fleet", "1");
     if (source) p.set("source", source);
     if (days !== 14) p.set("days", String(days));
     if (q) p.set("q", q);
     replaceHashQuery(p);
-  }, [view, source, days, q]);
+  }, [tab, fleetOnly, source, days, q]);
 
   const refreshNow = async () => {
     setRefreshing(true);
@@ -185,13 +189,22 @@ export default function News({ onLogout }: { onLogout?: () => void }) {
 
   const items = data?.items ?? [];
   const sources = data?.sources ?? [];
-  const shown = useMemo(() => {
+  // Source and search apply to both tabs, so each tab's count shows what it holds
+  const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    return items.filter((i) =>
-      (view === "all" || (view === "fleet" ? i.relevance === "fleet" : i.relevance !== "none")) &&
-      (!source || i.source === source) &&
+    return items.filter((i) => (!source || i.source === source) &&
       (!needle || [i.title, i.summary, ...i.cve_ids, ...i.products.map((p) => p.label)].some((v) => v.toLowerCase().includes(needle))));
-  }, [items, view, source, q]);
+  }, [items, source, q]);
+  const relevant = useMemo(
+    // Hits on our devices first, then products we run; newest first inside each (the hub sends newest first)
+    () => filtered.filter((i) => i.relevance !== "none")
+      .map((i, n) => [i, n] as const)
+      .sort((a, b) => RELEVANCE_ORDER[a[0].relevance] - RELEVANCE_ORDER[b[0].relevance] || a[1] - b[1])
+      .map(([i]) => i),
+    [filtered]);
+  const other = useMemo(() => filtered.filter((i) => i.relevance === "none"), [filtered]);
+  const shown = tab === "other" ? other : fleetOnly ? relevant.filter((i) => i.relevance === "fleet") : relevant;
+  const tabCount: Record<Tab, number> = { relevant: relevant.length, other: other.length };
 
   const dayAgo = Date.now() - 86_400_000;
   const fleetHits = items.filter((i) => i.relevance === "fleet").length;
@@ -201,9 +214,9 @@ export default function News({ onLogout }: { onLogout?: () => void }) {
   const lastRead = sources.map((s) => s.last_success).filter(Boolean).sort().pop() ?? null;
   const failing = sources.filter((s) => s.enabled && s.last_error);
 
-  const statButton = (target: View, body: ReactNode) => (
-    <button type="button" onClick={() => setView(view === target ? "all" : target)} aria-pressed={view === target}
-      className={`h-full text-left [&>*]:h-full ${view === target ? "outline outline-2 outline-accent" : ""}`}>{body}</button>
+  const statButton = (active: boolean, onClick: () => void, body: ReactNode) => (
+    <button type="button" onClick={onClick} aria-pressed={active}
+      className={`h-full text-left [&>*]:h-full ${active ? "outline outline-2 outline-accent" : ""}`}>{body}</button>
   );
 
   return (
@@ -220,9 +233,11 @@ export default function News({ onLogout }: { onLogout?: () => void }) {
       {error && <div role="alert" className="mb-4 border-l-2 border-sev-high bg-sev-high/10 px-3 py-2 text-sm">Couldn't load the news feed: {error}</div>}
 
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        {statButton("fleet", <Stat label="Open on our devices" value={fleetHits} accent={fleetHits ? "text-sev-high" : undefined}
-          note="Names a CVE AEGIS found in the fleet" />)}
-        {statButton("touches", <Stat label="Names our products" value={fleetHits + leads} note="Fleet CVE or a product we run" />)}
+        {statButton(tab === "relevant" && fleetOnly, () => { setTab("relevant"); setFleetOnly(!(tab === "relevant" && fleetOnly)); },
+          <Stat label="Open on our devices" value={fleetHits} accent={fleetHits ? "text-sev-high" : undefined}
+            note="Names a CVE AEGIS found in the fleet" />)}
+        {statButton(tab === "relevant" && !fleetOnly, () => { setTab("relevant"); setFleetOnly(false); },
+          <Stat label="Relevant to our network" value={fleetHits + leads} note="Fleet CVE or a product we run" />)}
         <button type="button" onClick={() => setSource(source === "cisa_kev" ? "" : "cisa_kev")} aria-pressed={source === "cisa_kev"}
           className={`h-full text-left [&>*]:h-full ${source === "cisa_kev" ? "outline outline-2 outline-accent" : ""}`}>
           <Stat label="Added to CISA KEV" value={kevAdded} accent={kevAdded ? "text-sev-critical-text" : undefined}
@@ -239,19 +254,29 @@ export default function News({ onLogout }: { onLogout?: () => void }) {
       )}
 
       <div className="mt-4 grid gap-4 xl:grid-cols-4">
-        <Panel className="xl:col-span-3" bodyClass=""
-          title={<span className="whitespace-nowrap">{shown.length} item{shown.length === 1 ? "" : "s"}</span>}
-          actions={
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <div role="group" aria-label="Show" className="flex">
-                {VIEWS.map((v) => (
-                  <button key={v.id} type="button" onClick={() => setView(v.id)} aria-pressed={view === v.id}
-                    className={`-ml-px border px-2.5 py-1 text-xs first:ml-0 ${view === v.id
-                      ? "relative z-10 border-accent bg-accent-fill text-white" : "border-line-strong text-ink-muted hover:text-ink"}`}>
-                    {v.label}
-                  </button>
-                ))}
-              </div>
+        <Panel className="xl:col-span-3" bodyClass="">
+          <div className="flex flex-wrap items-end justify-between gap-2 border-b border-line px-4 pt-2">
+            <div role="tablist" aria-label="News" className="-mb-px flex">
+              {TABS.map((t) => (
+                <button key={t.id} type="button" role="tab" id={`news-tab-${t.id}`} aria-controls="news-list" aria-selected={tab === t.id}
+                  onClick={() => setTab(t.id)}
+                  className={`flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm ${tab === t.id
+                    ? "border-accent text-ink" : "border-transparent text-ink-muted hover:text-ink"}`}>
+                  {t.label}
+                  <span className={`min-w-6 border px-1.5 text-center text-[11px] tabular-nums ${
+                    t.id === "relevant" && fleetHits ? "border-sev-high/70 text-sev-high" : "border-line-strong text-ink-muted"}`}>
+                    {tabCount[t.id]}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2 pb-2">
+              {tab === "relevant" && (
+                <label className="flex items-center gap-1.5 text-xs text-ink-muted">
+                  <input type="checkbox" checked={fleetOnly} onChange={(e) => setFleetOnly(e.target.checked)} className="accent-[#4a7fb5]" />
+                  Only open on our devices
+                </label>
+              )}
               <select aria-label="Source" value={source} onChange={(e) => setSource(e.target.value)} className={`${searchInput} py-1 text-xs`}>
                 <option value="">All sources</option>
                 {KINDS.map((k) => (
@@ -266,19 +291,29 @@ export default function News({ onLogout }: { onLogout?: () => void }) {
               <input aria-label="Search news" placeholder="Title, CVE or product" className={`${searchInput} w-48 py-1 text-xs`}
                 value={q} onChange={(e) => setQ(e.target.value)} />
             </div>
-          }>
+          </div>
+          <div id="news-list" role="tabpanel" aria-labelledby={`news-tab-${tab}`}>
           {data === null ? (
             <div className="p-4 text-sm text-ink-muted">{error ? "No data." : "Loading…"}</div>
           ) : shown.length === 0 ? (
             <div className="p-4">
-              <EmptyState title={items.length ? "Nothing matches" : "No news stored yet"}>
-                {items.length ? "Change the filter, period or search."
-                  : "The hub reads every source every 30 minutes. Press Read feeds now to fetch them straight away."}
-              </EmptyState>
+              {!items.length ? (
+                <EmptyState title="No news stored yet">
+                  The hub reads every source every 30 minutes. Press Read feeds now to fetch them straight away.
+                </EmptyState>
+              ) : filtered.length && tab === "relevant" ? (
+                <EmptyState title={fleetOnly ? "Nothing names a CVE open on our devices" : "Nothing here touches our network"}>
+                  {fleetOnly ? "Untick the box to see stories about products we run." : "No item in this period names a CVE we have open or a product we run."}
+                  {" "}The rest is under Other news.
+                </EmptyState>
+              ) : (
+                <EmptyState title="Nothing matches">Change the source, period or search.</EmptyState>
+              )}
             </div>
           ) : (
             <ul>{shown.slice(0, 400).map((i) => <NewsRow key={i.id} item={i} sources={sources} />)}</ul>
           )}
+          </div>
         </Panel>
 
         <div className="space-y-4">
@@ -313,7 +348,7 @@ export default function News({ onLogout }: { onLogout?: () => void }) {
               <ul className="space-y-1 text-sm">
                 {(data?.watching ?? []).map((w) => (
                   <li key={w.label} className="flex justify-between gap-2">
-                    <button type="button" className="text-left text-ink hover:underline" onClick={() => { setQ(w.label); setView("all"); }}>{w.label}</button>
+                    <button type="button" className="text-left text-ink hover:underline" onClick={() => { setQ(w.label); setTab("relevant"); setFleetOnly(false); }}>{w.label}</button>
                     <span className="tabular-nums text-xs text-ink-muted">{w.devices}</span>
                   </li>
                 ))}
