@@ -157,7 +157,17 @@ AEGIS doesn't push firmware or patches. Fixes stay with the vendor tools or the 
 
 ## Audit trail & login lockout
 
-Every login, failed login, bulk approval, alert status change, PCI export and agent token change is written to the `audit_events` table. Read it at `GET /api/v1/audit` (admin only). Five failed logins for one username inside 15 minutes lock that username for 15 minutes; a successful login resets the count. The count lives in Postgres, so all 4 API workers enforce the same limit.
+Every login, failed login, bulk approval, alert status change, PCI export, agent token change & admin account change is written to the `audit_events` table. Read it at `GET /api/v1/audit` (admin role only).
+
+### Sign-in
+
+- **Sessions live in Postgres.** The cookie (`__Host-aegis_session`, HttpOnly, Secure, SameSite=Strict) holds a random token; the hub stores only its SHA-256. Logging out, changing a password or role, or disabling a user ends that session for real, so a copied cookie stops working. Sessions end after `SESSION_TTL_MINUTES` (480) or `SESSION_IDLE_MINUTES` (60) unused.
+- **Authenticator codes (TOTP).** `python -m app.manage enable-mfa <user>` prints a secret & an `otpauth://` link for any authenticator app. After that the login page asks for the 6-digit code, & a code can't be used twice. `REQUIRE_MFA=true` refuses anyone not enrolled. Secrets are stored encrypted with a key derived from `SECRET_KEY`.
+- **Lockout.** 5 failures for one username from one IP lock that pair for 15 minutes; 25 for one username from anywhere lock the username; 20 from one IP across usernames lock that IP. An attacker can no longer keep the real admin locked out from their own address. nginx also allows 10 login attempts a minute per IP. A wrong username takes as long to refuse as a wrong password.
+- **Roles.** `viewer` reads everything. `analyst` also approves devices, sets alert status, requests quarantine, refreshes news & exports the PCI list. `admin` also approves, rejects & releases quarantine & reads the audit log. Existing accounts are `admin`. Set with `create-admin <user> <role>` or `set-role <user> <role>`.
+- **CSRF guard.** Every write must carry `X-Requested-With: aegis` (the dashboard adds it) & any `Origin` must match the hub's host. API docs (`/docs`, `/openapi.json`) are switched off.
+
+Account commands: `set-password`, `set-role`, `enable-mfa`, `disable-mfa`, `disable-admin`, `revoke-sessions`, all `python -m app.manage <command> <username>`.
 
 ## Development
 

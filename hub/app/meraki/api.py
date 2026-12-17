@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.auth import require_admin
+from app.auth import require_admin, require_analyst, require_full_admin
 from app.config import settings
 from app.database import AdminUser, Asset, QuarantineRequest, QuarantineStatus, get_db
 from app.meraki import service
@@ -73,7 +73,7 @@ def list_quarantine(status: Optional[QuarantineStatus] = None, asset_id: Optiona
 
 @router.post("/quarantine", response_model=QuarantineOut)
 def create_quarantine(body: QuarantineIn, request: Request,
-                      admin: AdminUser = Depends(require_admin), db: Session = Depends(get_db)):
+                      admin: AdminUser = Depends(require_analyst), db: Session = Depends(get_db)):
     asset = db.get(Asset, body.asset_id)
     if asset is None:
         raise HTTPException(404, "No such asset")
@@ -97,19 +97,19 @@ def _decide(action, request_id: int, request: Request, admin: AdminUser, db: Ses
 
 @router.post("/quarantine/{request_id}/approve", response_model=QuarantineOut)
 def approve_quarantine(request_id: int, request: Request,
-                       admin: AdminUser = Depends(require_admin), db: Session = Depends(get_db)):
+                       admin: AdminUser = Depends(require_full_admin), db: Session = Depends(get_db)):
     return _decide(service.approve, request_id, request, admin, db)
 
 
 @router.post("/quarantine/{request_id}/reject", response_model=QuarantineOut)
 def reject_quarantine(request_id: int, request: Request,
-                      admin: AdminUser = Depends(require_admin), db: Session = Depends(get_db)):
+                      admin: AdminUser = Depends(require_full_admin), db: Session = Depends(get_db)):
     return _decide(service.reject, request_id, request, admin, db)
 
 
 @router.post("/quarantine/{request_id}/release", response_model=QuarantineOut)
 def release_quarantine(request_id: int, request: Request,
-                       admin: AdminUser = Depends(require_admin), db: Session = Depends(get_db)):
+                       admin: AdminUser = Depends(require_full_admin), db: Session = Depends(get_db)):
     return _decide(service.release, request_id, request, admin, db)
 
 

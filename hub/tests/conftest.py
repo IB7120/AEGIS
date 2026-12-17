@@ -46,6 +46,8 @@ def client(session_factory):
         db.add(AdminUser(username=ADMIN_USER, password_hash=hash_password(ADMIN_PASS)))
         db.commit()
     with TestClient(app) as c:
+        # The dashboard sends this on every write; the hub refuses writes without it (CSRF guard)
+        c.headers["X-Requested-With"] = "aegis"
         c.session_factory = session_factory
         yield c
     app.dependency_overrides.clear()
