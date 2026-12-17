@@ -294,6 +294,9 @@ def _package_label(package: str) -> str:
     because the MSRC title already names the component."""
     if package.startswith("windows "):
         return ""
+    if package.startswith("cpe:"):     # a full CPE ends in "*", which made headlines start "*:"
+        cpe = parse_cpe(package)
+        return cpe.product.replace("_", " ") if cpe else ""
     return package.split(":")[-1]
 
 
@@ -505,7 +508,10 @@ def evaluate_fleet(db: Session, checkpoint: Optional[Callable[[], None]] = None)
 
 
 def scannable_assets(db: Session, site_id: Optional[str] = None) -> list[Asset]:
-    q = select(Asset).where(Asset.status == ApprovalStatus.APPROVED)
+    # Meraki gear is read from the Dashboard API (app.meraki), never scanned: a scan
+    # would overwrite its firmware CPE with whatever nmap guesses
+    q = select(Asset).where(Asset.status == ApprovalStatus.APPROVED,
+                            or_(Asset.os_family.is_(None), ~Asset.os_family.like("Cisco Meraki%")))
     if site_id is not None:
         q = q.where(Asset.site_id == site_id)
     return list(db.scalars(q.order_by(Asset.id)).all())

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { ago, getJson, Unauthorized, type Asset, type Finding } from "../api";
+import { ago, getJson, isMerakiGear, Unauthorized, type Asset, type Finding, type QuarantineRequest } from "../api";
+import { QuarantineButton } from "./Quarantine";
 import { groupAlerts } from "../alertGroups";
 import type { Fleet } from "../fleet";
 import { href, hrefQ } from "../router";
@@ -9,18 +10,26 @@ import { STALE_MS } from "./Sites";
 export default function Site({ fleet, siteId }: { fleet: Fleet; siteId: string }) {
   const [assets, setAssets] = useState<Asset[] | null>(null);
   const [findings, setFindings] = useState<Finding[] | null>(null);
+  const [quarantine, setQuarantine] = useState<QuarantineRequest[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
   const summary = fleet.sites.find((s) => s.site_id === siteId);
 
   useEffect(() => {
     let live = true;
     const q = encodeURIComponent(siteId);
-    Promise.all([getJson<Asset[]>(`/api/v1/assets?site_id=${q}`), getJson<Finding[]>(`/api/v1/findings?site_id=${q}`)])
-      .then(([a, f]) => { if (live) { setAssets(a); setFindings(f); setError(null); } })
+    Promise.all([getJson<Asset[]>(`/api/v1/assets?site_id=${q}`), getJson<Finding[]>(`/api/v1/findings?site_id=${q}`),
+      getJson<QuarantineRequest[]>("/api/v1/quarantine")])
+      .then(([a, f, qr]) => {
+        if (live) {
+          setAssets(a); setFindings(f); setError(null);
+          setQuarantine(qr.filter((r) => r.site_id === siteId && ["PENDING", "APPLIED", "FAILED"].includes(r.status)));
+        }
+      })
       .catch((e) => { if (e instanceof Unauthorized) fleet.refresh(); else if (live) setError(String(e.message ?? e)); });
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [siteId, fleet.lastLoaded]);
+  }, [siteId, fleet.lastLoaded, tick]);
 
   const groups = groupAlerts(fleet.alerts.filter((a) => a.affected_site_ids.includes(siteId)));
   const pending = assets?.filter((a) => a.status === "PENDING_APPROVAL").length ?? summary?.pending ?? 0;
@@ -81,7 +90,7 @@ export default function Site({ fleet, siteId }: { fleet: Fleet; siteId: string }
           <table className="w-full text-sm">
             <thead className="border-b border-line">
               <tr><th className={th}>Status</th><th className={th}>Hostname</th><th className={th}>IP address</th><th className={th}>MAC address</th>
-                <th className={th}>Role</th><th className={th}>Device</th><th className={`${th} text-right`}>Findings</th><th className={th}>Last seen</th></tr>
+                <th className={th}>Role</th><th className={th}>Device</th><th className={`${th} text-right`}>Findings</th><th className={th}>Last seen</th><th className={th}>Response</th></tr>
             </thead>
             <tbody>
               {assets.map((a) => (
@@ -91,9 +100,21 @@ export default function Site({ fleet, siteId }: { fleet: Fleet; siteId: string }
                   <td className={`${td} font-mono text-xs`}>{a.ip_address}</td>
                   <td className={`${td} font-mono text-xs`}>{a.mac_address}</td>
                   <td className={`${td} text-xs`}>{a.role}</td>
-                  <td className={`${td} max-w-56 truncate text-xs text-ink-muted`} title={deviceLabel(a.vendor, a.device_class).title}>{deviceLabel(a.vendor, a.device_class).text}</td>
+                  {isMerakiGear(a) ? (
+                    <td className={`${td} text-xs text-ink-muted`} title="Read from the Meraki Dashboard API">
+                      {a.os_family}<div className="font-mono text-ink-faint">firmware {a.os_release}</div>
+                    </td>
+                  ) : (
+                    <td className={`${td} max-w-56 truncate text-xs text-ink-muted`} title={deviceLabel(a.vendor, a.device_class).title}>{deviceLabel(a.vendor, a.device_class).text}</td>
+                  )}
                   <td className={`${td} text-right tabular-nums ${a.open_findings ? "text-ink" : "text-ink-faint"}`}>{a.open_findings}</td>
                   <td className={`${td} text-xs text-ink-muted`} title={a.last_seen ?? undefined}>{ago(a.last_seen)}</td>
+                  <td className={td}>
+                    {a.status === "APPROVED" && !isMerakiGear(a) && (
+                      <QuarantineButton asset={a} existing={quarantine.find((r) => r.asset_id === a.id)}
+                        onDone={() => { setTick((t) => t + 1); fleet.refresh(); }} />
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

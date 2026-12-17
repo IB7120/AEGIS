@@ -58,6 +58,7 @@ export interface Asset {
   vendor: string | null;
   device_class: string | null;
   os_release: string | null;
+  os_family?: string | null;
   auth_scan_eligible: boolean;
   first_seen: string | null;
   last_seen: string | null;
@@ -136,4 +137,29 @@ export function worstTierBySite(alerts: Alert[]): Map<string, Severity> {
     }
   }
   return out;
+}
+
+export type QuarantineStatus = "PENDING" | "APPLIED" | "FAILED" | "REJECTED" | "RELEASED";
+
+export interface QuarantineRequest {
+  id: number;
+  asset_id: number;
+  site_id: string;
+  mac_address: string;
+  hostname: string | null;
+  ip_address: string | null;
+  reason: string;
+  cve_ids: string[];
+  status: QuarantineStatus;
+  requested_by: string;
+  requested_at: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  policy: string | null;
+  result: string | null;
+}
+
+/** Meraki gear is read from the Meraki Dashboard API; os_family is "Cisco Meraki <model>". */
+export function isMerakiGear(a: { os_family?: string | null }): boolean {
+  return (a.os_family ?? "").startsWith("Cisco Meraki");
 }

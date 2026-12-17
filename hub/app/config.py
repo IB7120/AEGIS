@@ -85,6 +85,20 @@ class Settings(BaseSettings):
     smtp_from: str = "sec-consultant@retail.local"
     smtp_recipients: List[str] = []
 
+    # Cisco Meraki Dashboard API. Empty key = Meraki sync and quarantine are off.
+    # Read-only work (firmware sync) only needs an org read-only key; quarantine needs write.
+    meraki_api_key: str = ""
+    meraki_org_id: str = ""
+    meraki_base_url: str = "https://api.meraki.com/api/v1"
+    # Network name -> AEGIS site ID is the default; this JSON maps network IDs explicitly
+    meraki_network_sites: dict[str, str] = {}
+    # Empty = quarantine sets the client to "Blocked". Set a group policy ID to move it to a
+    # locked-down policy (e.g. a quarantine VLAN) instead.
+    meraki_quarantine_group_policy_id: str = ""
+    # The nightly cycle proposes quarantine for devices with an open KEV-listed finding.
+    # Proposals still wait for an admin.
+    quarantine_propose_kev: bool = True
+
     model_config = SettingsConfigDict(env_file=".env")
 
 
