@@ -5,6 +5,8 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM nginx:1.29-alpine
+# nginx-unprivileged runs as uid 101, so a bug in nginx doesn't hand over root in the container.
+# It can't bind ports below 1024, so the dashboard listens on 8443 and the agent gateway on 9443.
+FROM nginxinc/nginx-unprivileged:1.29-alpine
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html

@@ -79,6 +79,7 @@ jobs:
     needs: [hub, agent, frontend]
     steps:
       - uses: actions/checkout@v5
-      - run: docker build -t aegis-hub ./hub
+      - run: docker build --target api -t aegis-hub-api ./hub
+      - run: docker build --target worker -t aegis-hub-worker ./hub
       - run: docker build -t aegis-agent ./site-agent
       - run: docker build -t aegis-frontend ./frontend
