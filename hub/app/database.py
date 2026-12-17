@@ -410,3 +410,39 @@ class QuarantineRequest(Base):
     policy = Column(String(64), nullable=True)           # "Blocked" or "Group policy <id>"
     result = Column(Text, nullable=True)                  # Meraki's answer, or why nothing was sent
     trigger = Column(String(16), nullable=True)           # manual, kev, rogue (None = before automatic mode)
+
+
+# --- Attack watch ------------------------------------------------------------
+
+class SecurityEvent(Base):
+    """Someone attacking AEGIS or a store network, as AEGIS itself saw it.
+
+    One row per (site, kind, source) so a scanner that sends 5,000 requests updates one row
+    instead of writing 5,000. kind:
+      hub_probe      - a client guessing paths, fuzzing or forging tokens against the hub
+      honeytoken     - a client used the bait credentials served at /.env
+      stolen_password - right password, wrong TOTP code, several times
+      lan_sweep      - a store device ARP-swept its subnet (a port or host scan)
+    site_id is "HUB" for events against the hub itself."""
+    __tablename__ = "security_events"
+    __table_args__ = (UniqueConstraint("site_id", "kind", "source_key", name="uq_security_event_source"),)
+
+    id = Column(Integer, primary_key=True)
+    site_id = Column(String(64), index=True, nullable=False)
+    kind = Column(String(24), index=True, nullable=False)
+    source_key = Column(String(128), nullable=False)     # client IP, device MAC or username
+    source_ip = Column(String(45), nullable=True)
+    source_mac = Column(String(17), nullable=True)
+    severity = Column(String(16), nullable=False, default="HIGH")
+    score = Column(Integer, nullable=False, default=0)    # points inside the current window
+    hits = Column(Integer, nullable=False, default=0)     # every indicator ever counted
+    indicators = Column(JSON, default=dict)               # {"bait_path": 12, "tool_user_agent": 1}
+    samples = Column(JSON, default=list)                  # up to 20 "GET /.env" style lines
+    user_agents = Column(JSON, default=list)
+    first_seen = Column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    last_seen = Column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    window_start = Column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    alerted_at = Column(DateTime(timezone=True), nullable=True)
+    blocked_until = Column(DateTime(timezone=True), nullable=True, index=True)
+    status = Column(String(16), nullable=False, default="open", index=True)   # open, dismissed
+    dismissed_by = Column(String(64), nullable=True)

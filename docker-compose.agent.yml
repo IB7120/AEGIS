@@ -11,6 +11,9 @@ services:
     env_file: .env
     environment:
       SITE_ID: ${SITE_ID:-STORE-001}
+      # One device ARP-asking for this many addresses within the window is reported as a scan
+      SWEEP_DISTINCT_TARGETS: ${SWEEP_DISTINCT_TARGETS:-25}
+      SWEEP_WINDOW_SEC: ${SWEEP_WINDOW_SEC:-60}
       HUB_API_URL: ${HUB_API_URL:-https://hub.internal.retail.local:8443}
       CAPTURE_INTERFACE: ${CAPTURE_INTERFACE:-eth0}
       HUB_CA_BUNDLE: /certs/ca.crt

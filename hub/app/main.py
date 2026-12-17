@@ -3,7 +3,7 @@ import logging
 import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, List, Optional
+from typing import Annotated, List, Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field, StringConstraints, field_validator
@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.auth import (
     SESSION_COOKIE, check_totp, issue_session, require_admin, require_agent, require_analyst,
-    require_full_admin, revoke_session, verify_password,
+    read_session, require_full_admin, revoke_session, verify_password,
 )
 from app.database import (
     AdminUser, AgentToken, AlertStatus, ApprovalStatus, Asset, AssetRole, AuditEvent, CveIntel, Finding,
@@ -25,6 +25,12 @@ from app.gatekeeper.classifier import (
 from app.gatekeeper.profile import profile
 from app.scanner.auth_readonly import generate_pci_exception_log_csv
 from app.overwatch.api import router as overwatch_router
+from app import attackwatch
+from app.attackwatch_api import router as attackwatch_router
+from fastapi.exception_handlers import http_exception_handler
+from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 # No /docs, /redoc or /openapi.json: a map of every endpoint helps an attacker more than anyone else
 app = FastAPI(title="AEGIS Retail Security Hub API", version="1.1.0",
@@ -32,7 +38,7 @@ app = FastAPI(title="AEGIS Retail Security Hub API", version="1.1.0",
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 # Agents authenticate with a bearer token, not a cookie, so a forged browser request can't use them
-CSRF_EXEMPT = {"/api/v1/ingest/passive"}
+CSRF_EXEMPT = {"/api/v1/ingest/passive", "/api/v1/ingest/event"}
 
 
 @app.middleware("http")
@@ -54,6 +60,31 @@ async def csrf_guard(request: Request, call_next):
         if origin and (urlsplit(origin).hostname or "") != host:
             return JSONResponse({"detail": "Cross-origin request refused"}, status_code=403)
     return await call_next(request)
+
+
+# Outermost, so it sees the CSRF guard's refusals as well as the routes' answers
+attackwatch.install(app, SESSION_COOKIE, get_db)
+app.include_router(attackwatch_router)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def hide_routes_from_strangers(request: Request, exc: StarletteHTTPException):
+    """Without a session, a made-up /api/ path answers 401 like a real one. Otherwise ffuf
+    with a wordlist maps every route without logging in: 401 = exists, 404 = doesn't."""
+    path = request.url.path
+    if exc.status_code in (404, 405) and path.startswith("/api/") and not path.startswith("/api/v1/ingest/"):
+        request.state.aw_status = exc.status_code
+        token = request.cookies.get(SESSION_COOKIE, "")
+        if not token or not await run_in_threadpool(_session_is_live, token):
+            return JSONResponse({"detail": "Login required"}, status_code=status.HTTP_401_UNAUTHORIZED)
+    return await http_exception_handler(request, exc)
+
+
+def _session_is_live(token: str) -> bool:
+    with app.state.attackwatch_db() as db:
+        return read_session(db, token) is not None
+
+
 app.include_router(overwatch_router)
 
 from app.meraki.api import router as meraki_router  # noqa: E402
@@ -83,6 +114,21 @@ def clean_text(value: Optional[str]) -> Optional[str]:
     return out or None
 
 
+def normalise_ip(v: str) -> str:
+    try:
+        return str(ipaddress.ip_address(v.strip()))
+    except ValueError:
+        raise ValueError("not an IPv4 or IPv6 address") from None
+
+
+def normalise_mac(v: str) -> str:
+    v = v.strip()
+    if not _MAC.match(v):
+        raise ValueError("not a MAC address")
+    digits = re.sub(r"[^0-9A-Fa-f]", "", v).upper()
+    return ":".join(digits[i:i + 2] for i in range(0, 12, 2))
+
+
 class PassiveObservationIn(BaseModel):
     """One sighting from a store agent. Every field is checked: a stolen store box or a device
     announcing a crafted name must not get odd strings into the database."""
@@ -97,19 +143,12 @@ class PassiveObservationIn(BaseModel):
     @field_validator("ip_address")
     @classmethod
     def _ip(cls, v: str) -> str:
-        try:
-            return str(ipaddress.ip_address(v.strip()))
-        except ValueError:
-            raise ValueError("not an IPv4 or IPv6 address") from None
+        return normalise_ip(v)
 
     @field_validator("mac_address")
     @classmethod
     def _mac(cls, v: str) -> str:
-        v = v.strip()
-        if not _MAC.match(v):
-            raise ValueError("not a MAC address")
-        digits = re.sub(r"[^0-9A-Fa-f]", "", v).upper()
-        return ":".join(digits[i:i + 2] for i in range(0, 12, 2))
+        return normalise_mac(v)
 
     @field_validator("hostname", "dhcp_fingerprint")
     @classmethod
@@ -221,7 +260,30 @@ def _login_failed(db: Session, username: str, ip: Optional[str], why: str) -> HT
     with Session(bind=db.get_bind()) as log_db:
         audit(log_db, username, "login_failed", client_ip=ip, reason=why)
         log_db.commit()
+    attackwatch.note_login_failure(app.state.attackwatch_db, ip)
+    if why == "totp":
+        _check_stolen_password(db, username, ip)
     return HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid username, password or code")
+
+
+STOLEN_PASSWORD_TOTP_FAILURES = 3
+
+
+def _check_stolen_password(db: Session, username: str, ip: Optional[str]) -> None:
+    """The password was right & the code was wrong, again. Lockout already stops the guessing,
+    but whoever is typing has the password, so a person needs to hear about it now."""
+    since = datetime.now(timezone.utc) - timedelta(hours=1)
+    with Session(bind=db.get_bind()) as log_db:
+        rows = log_db.scalars(select(AuditEvent.detail).where(
+            AuditEvent.action == "login_failed", AuditEvent.actor == username, AuditEvent.at > since)).all()
+        n = sum(1 for d in rows if (d or {}).get("reason") == "totp")
+        if n < STOLEN_PASSWORD_TOTP_FAILURES:
+            return
+        row = attackwatch.record_site(log_db, attackwatch.HUB, "stolen_password", username, "CRITICAL",
+                                      ip=ip, detail={"totp_failures": n}, sample=f"wrong TOTP code from {ip}")
+        log_db.commit()
+        if row is not None:
+            attackwatch.queue_alert(row)
 
 
 @app.post("/api/v1/auth/login")
@@ -229,6 +291,10 @@ def login(req: LoginRequest, request: Request, response: Response, db: Session =
     ip = _client_ip(request)
     username = req.username
     # Lockout lives in Postgres so all 4 uvicorn workers share the same count
+    if attackwatch.is_honeytoken_password(req.password):
+        # Only someone who read the fake /.env knows this password
+        attackwatch.note_honeytoken_login(app.state.attackwatch_db, ip, username)
+        raise _login_failed(db, username, ip, "honeytoken")
     if _login_locked(db, username, ip):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
                             f"Too many failed logins. Try again in {LOGIN_LOCK_MINUTES} minutes.")
@@ -275,6 +341,80 @@ def me(admin: AdminUser = Depends(require_admin)):
     return {"username": admin.username, "role": admin.role, "mfa": bool(admin.totp_secret)}
 
 
+def _check_agent(site_id: str, agent: AgentToken, request: Request) -> None:
+    # A store's token only vouches for that store's reports
+    if site_id != agent.site_id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Token is not valid for this site_id")
+    if settings.agent_mtls_required:
+        # nginx on the agent port verified the certificate against the CA and passes the
+        # result here; the hub has no published port, so these headers can't be forged
+        verified = request.headers.get("x-agent-cert-verify") == "SUCCESS"
+        if not verified or request.headers.get("x-agent-cert-cn") != site_id:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Client certificate for this site_id required")
+
+
+class NetworkEventIn(BaseModel):
+    """Something a store agent saw that isn't a device sighting. Today: one device ARP-asking
+    for many addresses in a short window, which is what a host or port scan looks like from
+    a passive listener (nmap, or ARTEX's TCP connect scanner, both make the kernel ARP for
+    every address they touch)."""
+    site_id: str = Field(pattern=r"^[A-Za-z0-9._-]{1,64}$")
+    kind: Literal["arp_sweep"]
+    mac_address: str = Field(max_length=17)
+    ip_address: str = Field(max_length=45)
+    vlan_id: Optional[int] = Field(None, ge=0, le=4095)
+    distinct_targets: int = Field(ge=1, le=65536)
+    window_seconds: int = Field(ge=1, le=3600)
+    sample_targets: List[Annotated[str, StringConstraints(max_length=45)]] = Field(default_factory=list, max_length=10)
+
+    @field_validator("mac_address")
+    @classmethod
+    def _mac(cls, v: str) -> str:
+        return normalise_mac(v)
+
+    @field_validator("ip_address")
+    @classmethod
+    def _ip(cls, v: str) -> str:
+        return normalise_ip(v)
+
+    @field_validator("sample_targets")
+    @classmethod
+    def _targets(cls, v: List[str]) -> List[str]:
+        out = []
+        for t in v:
+            try:
+                out.append(str(ipaddress.ip_address(t.strip())))
+            except ValueError:
+                raise ValueError("sample_targets must be IP addresses") from None
+        return out
+
+
+@app.post("/api/v1/ingest/event")
+def ingest_event(ev: NetworkEventIn, request: Request, agent: AgentToken = Depends(require_agent),
+                 db: Session = Depends(get_db)):
+    _check_agent(ev.site_id, agent, request)
+    mac = ev.mac_address
+    if mac in {m.upper() for m in settings.sweep_ignore_macs}:
+        return {"alerted": False, "reason": "ignored"}
+    asset = db.scalars(select(Asset).where(Asset.site_id == ev.site_id, Asset.mac_address == mac)).one_or_none()
+    # Store routers ARP for every client when they renew their tables; that's their job
+    if asset is not None and asset.status == ApprovalStatus.APPROVED and asset.role == AssetRole.STORE_ROUTER:
+        return {"alerted": False, "reason": "store router"}
+    # An unknown box scanning the store is worse than an approved PC doing it (which might be IT)
+    approved = asset is not None and asset.status == ApprovalStatus.APPROVED
+    row = attackwatch.record_site(
+        db, ev.site_id, "lan_sweep", mac, "HIGH" if approved else "CRITICAL", ip=ev.ip_address, mac=mac,
+        detail={"distinct_targets": ev.distinct_targets, "window_seconds": ev.window_seconds,
+                "vlan_id": ev.vlan_id, "asset_id": asset.id if asset else None},
+        sample=f"ARP for {', '.join(ev.sample_targets[:5])}" if ev.sample_targets else None)
+    audit(db, f"agent:{agent.site_id}", "lan_sweep_reported", f"mac:{mac}", client_ip=_client_ip(request),
+          ip=ev.ip_address, targets=ev.distinct_targets, seconds=ev.window_seconds)
+    if row is not None:
+        db.flush()
+        attackwatch.queue_alert(row)
+    return {"alerted": row is not None}
+
+
 @app.post("/api/v1/ingest/passive")
 def ingest_passive(
     obs: PassiveObservationIn,
@@ -282,15 +422,7 @@ def ingest_passive(
     agent: AgentToken = Depends(require_agent),
     db: Session = Depends(get_db),
 ):
-    # A store's token only vouches for that store's observations
-    if obs.site_id != agent.site_id:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Token is not valid for this site_id")
-    if settings.agent_mtls_required:
-        # nginx on the agent port verified the certificate against the CA and passes the
-        # result here; the hub has no published port, so these headers can't be forged
-        verified = request.headers.get("x-agent-cert-verify") == "SUCCESS"
-        if not verified or request.headers.get("x-agent-cert-cn") != obs.site_id:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Client certificate for this site_id required")
+    _check_agent(obs.site_id, agent, request)
     mac = obs.mac_address
     now = datetime.now(timezone.utc)
     known = db.scalar(select(Asset.id).where(Asset.site_id == obs.site_id, Asset.mac_address == mac))

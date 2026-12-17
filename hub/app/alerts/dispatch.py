@@ -6,6 +6,7 @@ Tiers come from alerts/engine.determine_dispatch_tier:
   DASHBOARD_ONLY -> nothing sent
 Every send checks the HTTP status and retries once; failures are logged, never silent.
 """
+import hashlib
 import logging
 import smtplib
 import time
@@ -139,6 +140,25 @@ def notify_ip_conflict(client: httpx.Client, site_id: str, mac: str, old_ip: str
         sent += _post(client, settings.teams_webhook_url, teams_payload([line], "AEGIS: MAC conflict"), "Teams")
     if settings.slack_webhook_url:
         sent += _post(client, settings.slack_webhook_url, slack_text("", [line]), "Slack")
+    return sent
+
+
+def notify_security_event(client: httpx.Client, line: str, title: str, severity: str = "HIGH") -> int:
+    """Attack watch: someone probing the hub, scanning a store, or holding a stolen password.
+    The line carries IPs, MACs & usernames from outside, so it goes through the same
+    plain-text escaping as device names. CRITICAL also pages on-call."""
+    sent = 0
+    if settings.teams_webhook_url:
+        sent += _post(client, settings.teams_webhook_url, teams_payload([line], title), "Teams")
+    if settings.slack_webhook_url:
+        sent += _post(client, settings.slack_webhook_url, slack_text("", [line]), "Slack")
+    if settings.pagerduty_routing_key and severity == "CRITICAL":
+        sent += _post(client, PAGERDUTY_URL, {
+            "routing_key": settings.pagerduty_routing_key,
+            "event_action": "trigger",
+            "dedup_key": "aegis:attackwatch:" + hashlib.sha256(line.encode()).hexdigest()[:32],
+            "payload": {"summary": plain_text(line)[:1024], "source": "aegis-hub", "severity": "critical"},
+        }, "PagerDuty")
     return sent
 
 

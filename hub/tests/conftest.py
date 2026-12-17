@@ -20,6 +20,19 @@ ADMIN_USER = "secops"
 ADMIN_PASS = "correct horse battery staple"
 
 
+@pytest.fixture(autouse=True)
+def _attackwatch_clean(monkeypatch):
+    """The block list is cached per process; no test may inherit another's blocks. Alerts
+    would try to reach Redis, which the unit tests don't run."""
+    from app import attackwatch
+    attackwatch.reset_cache()
+    sent = []
+    monkeypatch.setattr(attackwatch, "queue_alert", lambda row: sent.append(attackwatch.describe(row)))
+    attackwatch.sent_alerts = sent
+    yield
+    attackwatch.reset_cache()
+
+
 @pytest.fixture()
 def session_factory():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
