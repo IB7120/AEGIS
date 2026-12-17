@@ -8,6 +8,7 @@ alembic==1.20.1
 celery==5.7.0
 redis==8.2.0
 httpx==0.29.0
+defusedxml==0.7.1
 hvac==2.4.0
 paramiko==5.1.0
 pywinrm==0.5.0

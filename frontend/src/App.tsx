@@ -10,6 +10,7 @@ import Site from "./pages/Site";
 import AssetsPage from "./pages/Assets";
 import Quarantine from "./pages/Quarantine";
 import Overwatch from "./pages/Overwatch";
+import News from "./pages/News";
 
 function LoginForm({ onLogin }: { onLogin: (username: string) => void }) {
   const [username, setUsername] = useState("");
@@ -121,6 +122,7 @@ function NavGroup({ title, children }: { title: string; children: ReactNode }) {
 const TITLES: Record<string, string> = {
   overview: "Fleet overview",
   overwatch: "Overwatch",
+  news: "Vulnerability news",
   alerts: "Fleet alerts",
   sites: "Sites",
   topology: "Site topology",
@@ -183,6 +185,9 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
     case "overwatch":
       content = <Overwatch key={hash} />;
       break;
+    case "news":
+      content = <News key={hash} onLogout={onLogout} />;
+      break;
     default:
       content = <Overview fleet={fleet} />;
   }
@@ -205,6 +210,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
             <NavItem to="overwatch" label="Overwatch" active={page === "overwatch"} />
             <NavItem to="alerts" label="Fleet alerts" active={page === "alerts"} count={fleet.alerts.length}
               countTone={critical ? "border-sev-critical/70 text-sev-critical-text" : undefined} />
+            <NavItem to="news" label="Vulnerability news" active={page === "news"} />
             <NavItem to="sites" label="Sites" active={page === "sites"} count={fleet.sites.length} />
             <NavItem to="topology" label="Site topology" active={page === "topology"} />
           </NavGroup>
