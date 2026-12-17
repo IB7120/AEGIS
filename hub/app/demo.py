@@ -74,6 +74,10 @@ def _asset(site, n, role, status, ip, mac=None, **kw) -> Asset:
 
 def seed(db: Session) -> dict:
     if db.scalars(select(Asset).where(Asset.site_id.like(f"{DEMO_PREFIX}%"))).first():
+        # An install seeded before overwatch existed still gets the vendor records
+        added = overwatch_demo.seed(db)
+        if "skipped" not in added:
+            return {"skipped": "demo data already present", "overwatch": added}
         return {"skipped": "demo data already present"}
 
     for cve, pkg, fixed, prio, summary in ADVISORIES:

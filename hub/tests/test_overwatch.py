@@ -90,3 +90,17 @@ def test_api_requires_login_and_returns_gaps(admin):
     assert src["sentinelone"]["devices"] == 10 and src["ninjaone"]["devices"] == 7
     admin.cookies.clear()
     assert admin.get("/api/v1/overwatch/gaps").status_code == 401
+
+
+def test_seed_demo_backfills_overwatch_on_older_demo(session_factory):
+    with session_factory() as db:
+        demo.seed(db)
+        demo.clear(db)
+        demo.seed(db)
+        from app.overwatch import demo as ow
+        ow.clear(db)
+        db.query(Asset).filter(Asset.hostname.like("ws-%")).delete(synchronize_session=False)
+        db.commit()
+        result = demo.seed(db)
+        assert result["overwatch"]["vendor_devices"] == 17
+        assert demo.seed(db) == {"skipped": "demo data already present"}
