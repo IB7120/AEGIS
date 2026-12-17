@@ -13,7 +13,7 @@
   python -m app.manage clear-demo
   python -m app.manage admin-count                     (used by setup.sh)
   python -m app.manage verify-audit                    (checks the audit log's hash chain)
-  python -m app.manage check-llm                       (one test call to the configured Gemini endpoint)
+  python -m app.manage check-llm                       (one test call to Gemini; run in celery-worker, hub-api has no internet)
 
 create-admin reads the password from DCC_ADMIN_PASSWORD if set (used by setup.sh),
 otherwise it prompts.

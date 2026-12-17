@@ -41,13 +41,15 @@ services:
   redis:
     <<: *hardened
     image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
-    # Runs as the image's redis user from the start (the sh -c wrapper below would otherwise keep
-    # root, which without DAC_OVERRIDE can't write its own /data). Needs no capabilities.
-    user: redis
+    # Starts as root only long enough for the image's entrypoint to chown /data to the redis user
+    # (an install upgraded from before 61311ce has a root-owned dump.rdb there), then setpriv
+    # drops to redis for the server itself. Those two steps need CHOWN, SETUID and SETGID.
+    cap_add: [CHOWN, SETUID, SETGID]
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
-    # CONFIG, DEBUG and MODULE would let anyone holding the password write files or load code
-    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --rename-command CONFIG '' --rename-command DEBUG '' --rename-command MODULE ''"]
+    # CONFIG, DEBUG and MODULE would let anyone holding the password write files or load code.
+    # The password comes from the environment through sh, so it stays out of `docker compose config`.
+    command: ["sh", "-c", "exec docker-entrypoint.sh redis-server --requirepass \"$$REDIS_PASSWORD\" --rename-command CONFIG '' --rename-command DEBUG '' --rename-command MODULE ''"]
     networks: [data]
     healthcheck:
       test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
