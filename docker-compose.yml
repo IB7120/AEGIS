@@ -1,13 +1,37 @@
+# Hardening in this file (see the security audit, findings 3, 6 and 7):
+#  - Three networks. Only nginx and hub-api share "edge". Postgres and Redis sit on "data",
+#    which has no route out and which nginx isn't on, so a bug in nginx can't reach them.
+#  - Every container drops all Linux capabilities it doesn't need and can't gain new ones.
+#  - The app containers run with read-only root filesystems; /tmp is a small tmpfs.
+#  - Only ca.crt, hub.crt and hub.key reach containers. The CA private key stays in ./ca.
+#  - celery-beat only schedules tasks, so it gets none of the API keys.
+
+x-hardened: &hardened
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 512
+
+x-app: &app
+  <<: *hardened
+  env_file: .env
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+
 services:
   postgres:
+    <<: *hardened
     image: postgres:16-alpine
-    restart: unless-stopped
+    # The entrypoint fixes data-folder ownership, then drops to the postgres user
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-cyber_consultant}
       POSTGRES_USER: ${POSTGRES_USER:-dcc_admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
     volumes:
       - pg_data:/var/lib/postgresql/data
+    networks: [data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dcc_admin}"]
       interval: 10s
@@ -15,11 +39,16 @@ services:
       retries: 5
 
   redis:
+    <<: *hardened
     image: redis:7-alpine
-    restart: unless-stopped
+    # Runs as the image's redis user from the start (the sh -c wrapper below would otherwise keep
+    # root, which without DAC_OVERRIDE can't write its own /data). Needs no capabilities.
+    user: redis
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
-    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
+    # CONFIG, DEBUG and MODULE would let anyone holding the password write files or load code
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --rename-command CONFIG '' --rename-command DEBUG '' --rename-command MODULE ''"]
+    networks: [data]
     healthcheck:
       test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 10s
@@ -27,9 +56,10 @@ services:
       retries: 5
 
   hub-api:
-    build: ./hub
-    restart: unless-stopped
-    env_file: .env
+    <<: *app
+    build:
+      context: ./hub
+      target: api
     # No published port: dashboard traffic arrives via nginx on 3000, agents via nginx on 8443
     expose:
       - "8000"
@@ -39,12 +69,15 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - ./certs:/certs:ro
+      - ./certs/ca.crt:/certs/ca.crt:ro
+      - ./certs/hub.crt:/certs/hub.crt:ro
+      - ./certs/hub.key:/certs/hub.key:ro
       - ./secrets:/secrets:ro   # optional Vertex AI service-account key
+    networks: [edge, data]
     # TLS only: the hub never listens on plain HTTP. Create certs with scripts/gen-dev-certs.sh
     command: >-
       sh -c "alembic upgrade head &&
-      uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4
+      uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4 --no-server-header
       --ssl-keyfile /certs/hub.key --ssl-certfile /certs/hub.crt"
     healthcheck:
       test: ["CMD", "python", "-c", "import ssl,urllib.request;urllib.request.urlopen('https://localhost:8000/api/v1/health',context=ssl.create_default_context(cafile='/certs/ca.crt'),timeout=5)"]
@@ -54,15 +87,18 @@ services:
       retries: 5
 
   celery-worker:
-    build: ./hub
-    restart: unless-stopped
-    env_file: .env
+    <<: *app
+    build:
+      context: ./hub
+      target: worker
     # Waits for hub-api, which runs the database migrations on start
     depends_on:
       hub-api:
         condition: service_healthy
     volumes:
       - ./secrets:/secrets:ro
+    # "egress" reaches the threat feeds, Meraki, Gemini and the store networks it scans
+    networks: [data, egress]
     command: celery -A app.celery_app:celery worker --loglevel=info --concurrency=4
     healthcheck:
       test: ["CMD-SHELL", "celery -A app.celery_app:celery inspect ping --timeout 10 | grep -q pong"]
@@ -72,31 +108,61 @@ services:
       retries: 3
 
   celery-beat:
-    build: ./hub
-    restart: unless-stopped
-    env_file: .env
+    <<: *app
+    build:
+      context: ./hub
+      target: api
     depends_on:
       hub-api:
         condition: service_healthy
-    # Schedule state goes to /tmp because the app folder belongs to root and beat runs as uid 10001
+    networks: [data]
+    # Beat only puts tasks on the queue. Blank out every outside credential so they aren't
+    # sitting in a container that never uses them.
+    environment:
+      MERAKI_API_KEY: ""
+      GEMINI_API_KEY: ""
+      GOOGLE_APPLICATION_CREDENTIALS: ""
+      VAULT_TOKEN: ""
+      VAULT_SECRET_ID: ""
+      SMTP_PASSWORD: ""
+      TEAMS_WEBHOOK_URL: ""
+      SLACK_WEBHOOK_URL: ""
+      PAGERDUTY_ROUTING_KEY: ""
+      NVD_API_KEY: ""
+      GITHUB_TOKEN: ""
+    # Schedule state goes to /tmp because the root filesystem is read-only
     command: celery -A app.celery_app:celery beat --loglevel=info --schedule /tmp/celerybeat-schedule
 
   frontend:
+    <<: *hardened
     build: ./frontend
-    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
     volumes:
-      - ./certs:/certs:ro
+      - ./certs/ca.crt:/certs/ca.crt:ro
+      - ./certs/hub.crt:/certs/hub.crt:ro
+      - ./certs/hub.key:/certs/hub.key:ro
+    # AEGIS_BIND limits which host address the ports listen on, e.g. the management NIC's IP.
+    # The default listens everywhere, which suits a laptop demo, not a head-office server.
     ports:
-      - "3000:443"    # dashboard
-      - "8443:8443"   # store agents (client certificates checked here)
+      - "${AEGIS_BIND:-0.0.0.0}:3000:8443"    # dashboard
+      - "${AEGIS_BIND:-0.0.0.0}:8443:9443"    # store agents (client certificates checked here)
+    networks: [edge]
     depends_on:
       hub-api:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null --no-check-certificate https://127.0.0.1/healthz"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null --no-check-certificate https://127.0.0.1:8443/healthz"]
       interval: 15s
       timeout: 5s
       retries: 5
+
+networks:
+  edge: {}
+  egress: {}
+  data:
+    internal: true
 
 volumes:
   pg_data:

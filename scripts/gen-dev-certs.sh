@@ -7,9 +7,18 @@ set -eu
 # the certificate subject "/CN=..." into "C:/Program Files/Git/CN=...". Switch that off.
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
 HUB_DNS="${1:-hub.internal.retail.local}"
-mkdir -p certs && cd certs
-[ -f ca.key ] || openssl req -x509 -newkey rsa:3072 -nodes -days 825 \
-  -keyout ca.key -out ca.crt -subj "/CN=AEGIS Internal CA" \
+# The CA key lives in ./ca, which no container mounts. ./certs is mounted into nginx and the
+# hub, so a file-read bug in either must not hand over the key that signs every store's cert.
+mkdir -p certs ca && chmod 700 ca
+if [ -f certs/ca.key ] && [ ! -f ca/ca.key ]; then
+  mv certs/ca.key ca/ca.key && echo "Moved the CA key from certs/ to ca/ (no container mounts ca/)."
+fi
+[ -f certs/ca.srl ] && [ ! -f ca/ca.srl ] && mv certs/ca.srl ca/ca.srl
+CA_KEY="$(pwd)/ca/ca.key"
+CA_SRL="$(pwd)/ca/ca.srl"
+cd certs
+[ -f "$CA_KEY" ] || openssl req -x509 -newkey rsa:3072 -nodes -days 825 \
+  -keyout "$CA_KEY" -out ca.crt -subj "/CN=AEGIS Internal CA" \
   -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
   -addext "keyUsage=critical,keyCertSign,cRLSign" \
   -addext "subjectKeyIdentifier=hash"
@@ -23,8 +32,8 @@ extendedKeyUsage=serverAuth
 subjectKeyIdentifier=hash
 authorityKeyIdentifier=keyid
 EXT
-openssl x509 -req -in hub.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 397 -out hub.crt -extfile hub.ext
+openssl x509 -req -in hub.csr -CA ca.crt -CAkey "$CA_KEY" -CAserial "$CA_SRL" -CAcreateserial -days 397 -out hub.crt -extfile hub.ext
 rm -f hub.csr hub.ext
 # Containers run as non-root, so the hub key must be readable; keep the folder itself locked down
-chmod 644 hub.key hub.crt ca.crt && chmod 600 ca.key
-echo "Wrote certs/ca.crt, certs/hub.crt, certs/hub.key (CA key stays in certs/ca.key: keep it off store devices)"
+chmod 644 hub.key hub.crt ca.crt && chmod 600 "$CA_KEY"
+echo "Wrote certs/ca.crt, certs/hub.crt, certs/hub.key. The CA key is in ca/ca.key: back it up offline and keep it off every other machine."
