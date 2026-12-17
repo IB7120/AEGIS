@@ -40,7 +40,7 @@ services:
 
   redis:
     <<: *hardened
-    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    image: redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     # Starts as root only long enough for the image's entrypoint to chown /data to the redis user
     # (an install upgraded from before 61311ce has a root-owned dump.rdb there), then setpriv
     # drops to redis for the server itself. Those two steps need CHOWN, SETUID and SETGID.
