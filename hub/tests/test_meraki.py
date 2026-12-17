@@ -126,7 +126,7 @@ def test_demo_meraki_and_quarantine_api(admin):
         # stores 1 and 2 run MX 18.107.2; store 3 runs 19.1.4 and is clean
         assert len({f.asset_id for f in mx_findings}) == 2
     pending = admin.get("/api/v1/quarantine", params={"status": "PENDING"}).json()
-    assert len(pending) == 3 and all(p["requested_by"] == "aegis" for p in pending)
+    assert len(pending) == 3 and all(p["requested_by"] == "aegis-auto" and p["trigger"] == "kev" for p in pending)
     r = admin.post(f"/api/v1/quarantine/{pending[0]['id']}/approve")
     assert r.status_code == 200 and r.json()["status"] == "APPLIED"
     assert "no Meraki call" in r.json()["result"]
@@ -143,3 +143,114 @@ def test_demo_meraki_and_quarantine_api(admin):
 def test_quarantine_needs_login(client):
     assert client.get("/api/v1/quarantine").status_code == 401
     assert client.post("/api/v1/quarantine/1/approve").status_code == 401
+
+
+# --- Automatic quarantine -----------------------------------------------------
+from datetime import datetime, timedelta, timezone
+
+from app.database import AssetRole
+
+
+def _phone(db, site="STORE-042", n=1, vlan=20, minutes_ago=30):
+    a = Asset(site_id=site, mac_address=f"8C:85:90:00:00:{n:02X}", ip_address=f"10.42.20.{50 + n}",
+              vlan_id=vlan, status=ApprovalStatus.PENDING_APPROVAL, hostname=f"iPhone-{n}",
+              mdns_services=["_companion-link._tcp.local"],
+              first_seen=datetime.now(timezone.utc) - timedelta(minutes=minutes_ago),
+              last_seen=datetime.now(timezone.utc))
+    db.add(a)
+    db.flush()
+    return a
+
+
+@pytest.fixture()
+def auto(monkeypatch):
+    def set_mode(mode, **kw):
+        monkeypatch.setattr(settings, "quarantine_auto_mode", mode)
+        monkeypatch.setattr(settings, "quarantine_rogue_vlans", [20])
+        for k, v in kw.items():
+            monkeypatch.setattr(settings, k, v)
+    return set_mode
+
+
+def test_live_blocks_unapproved_phone_on_business_vlan(session_factory, auto):
+    auto("live", meraki_guest_group_policy_id="200")
+    fake = FakeMeraki()
+    with session_factory() as db:
+        db.add(MerakiNetwork(network_id="N_1", org_id="O", name="STORE-042", site_id="STORE-042"))
+        phone = _phone(db)
+        _phone(db, n=2, vlan=40)          # guest VLAN: left alone
+        out = service.run_auto_quarantine(db, client=fake.client())
+        assert out["blocked"] == 1 and out["events"][0][0] == "urgent"
+        req = db.scalars(select(QuarantineRequest)).one()
+        assert req.asset_id == phone.id and req.status == QuarantineStatus.APPLIED
+        assert req.requested_by == "aegis-auto" and req.trigger == "rogue"
+        # Phones go to the guest policy, not a hard block
+        assert req.policy == "Group policy 200 (guest)" and b'"groupPolicyId":"200"' in fake.calls[-1][2].replace(b" ", b"")
+        # Next sweep doesn't repeat it
+        assert service.run_auto_quarantine(db, client=fake.client())["blocked"] == 0
+
+
+def test_dry_run_sends_nothing(session_factory, auto):
+    auto("dry_run")
+    fake = FakeMeraki()
+    with session_factory() as db:
+        _phone(db)
+        out = service.run_auto_quarantine(db, client=fake.client())
+        assert out["dry_run"] == 1 and fake.calls == []
+        req = db.scalars(select(QuarantineRequest)).one()
+        assert req.status == QuarantineStatus.DRY_RUN and "would have" in req.result
+        assert service.run_auto_quarantine(db, client=fake.client())["dry_run"] == 0
+
+
+def test_payment_terminal_and_pos_never_blocked_automatically(session_factory, auto):
+    auto("live")
+    fake = FakeMeraki()
+    with session_factory() as db:
+        term = Asset(site_id="S", mac_address="A4:60:11:2B:07:02", ip_address="10.1.20.9", vlan_id=20,
+                     hostname="VX820-LANE3", status=ApprovalStatus.PENDING_APPROVAL,
+                     first_seen=datetime.now(timezone.utc) - timedelta(hours=1), last_seen=datetime.now(timezone.utc))
+        db.add(term)
+        db.flush()
+        assert service.protected_reason(term) is not None
+        pos = Asset(site_id="S", mac_address="B8:CA:3A:00:00:01", ip_address="10.1.20.5",
+                    role=AssetRole.POS_BOH, status=ApprovalStatus.APPROVED)
+        db.add(pos)
+        db.flush()
+        assert "protected role" in service.protected_reason(pos)
+        out = service.run_auto_quarantine(db, client=fake.client())
+        assert out["blocked"] == 0 and out["proposed"] == 1 and fake.calls == []
+        req = db.scalars(select(QuarantineRequest)).one()
+        assert req.status == QuarantineStatus.PENDING and "Not blocked automatically" in req.reason
+        assert out["events"][0][1].startswith("[APPROVAL NEEDED]")
+
+
+def test_store_limit_falls_back_to_approval(session_factory, auto):
+    auto("live", quarantine_auto_store_daily_max=2)
+    fake = FakeMeraki()
+    with session_factory() as db:
+        db.add(MerakiNetwork(network_id="N_1", org_id="O", name="STORE-042", site_id="STORE-042"))
+        for n in range(1, 5):
+            _phone(db, n=n)
+        out = service.run_auto_quarantine(db, client=fake.client())
+        assert out["blocked"] == 2 and out["proposed"] == 2
+        assert "store limit" in out["events"][-1][1]
+
+
+def test_released_or_rejected_device_is_not_blocked_again(session_factory, auto):
+    auto("live")
+    fake = FakeMeraki()
+    with session_factory() as db:
+        db.add(MerakiNetwork(network_id="N_1", org_id="O", name="STORE-042", site_id="STORE-042"))
+        _phone(db)
+        service.run_auto_quarantine(db, client=fake.client())
+        req = db.scalars(select(QuarantineRequest)).one()
+        service.release(db, req, "secops", client=fake.client())
+        assert service.run_auto_quarantine(db, client=fake.client())["blocked"] == 0
+
+
+def test_mode_off_only_proposes(session_factory, auto):
+    auto("off")
+    with session_factory() as db:
+        _phone(db)
+        out = service.run_auto_quarantine(db, client=FakeMeraki().client())
+        assert out["proposed"] == 1 and out["events"] == []

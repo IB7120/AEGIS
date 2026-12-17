@@ -14,10 +14,10 @@ Meraki, to Blocked or to a quarantine group policy. DEMO- sites never call Merak
 """
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -145,11 +145,12 @@ def _policy() -> tuple[str, Optional[str], str]:
 
 
 def approve(db: Session, req: QuarantineRequest, actor: str, client: Optional[MerakiClient] = None,
-            client_ip: Optional[str] = None) -> QuarantineRequest:
+            client_ip: Optional[str] = None,
+            policy: Optional[tuple[str, Optional[str], str]] = None) -> QuarantineRequest:
     if req.status != QuarantineStatus.PENDING:
         raise ValueError(f"request is {req.status.value}, not PENDING")
     req.decided_by, req.decided_at = actor, datetime.now(timezone.utc)
-    policy, gp, label = _policy()
+    policy, gp, label = policy or _policy()
     req.policy = label
     if req.site_id.startswith(DEMO_PREFIX):
         req.status = QuarantineStatus.APPLIED
@@ -198,9 +199,53 @@ def release(db: Session, req: QuarantineRequest, actor: str, client: Optional[Me
 
 
 def propose_for_kev(db: Session) -> int:
-    """Propose (not apply) quarantine for approved devices with an open KEV-listed finding."""
+    """Kept for the demo seed: the automatic pass, reporting how many requests it filed."""
+    r = run_auto_quarantine(db)
+    return r["blocked"] + r["dry_run"] + r["proposed"]
+
+
+# --- Automatic quarantine -----------------------------------------------------
+
+AUTO_TRIGGERS = ("kev", "rogue")
+AUTO_ACTOR = "aegis-auto"
+BYOD_CLASSES = {"Phone or laptop (BYOD)", "Apple iPhone or iPad", "Phone or tablet"}
+
+
+def protected_reason(asset: Asset) -> Optional[str]:
+    """Why AEGIS may not block this device on its own, or None if it may."""
+    from app.gatekeeper.profile import profile
+    if is_meraki_asset(asset):
+        return "Meraki network gear"
+    if asset.mac_address.upper() in {m.upper() for m in settings.quarantine_protected_macs}:
+        return "on the protected MAC list"
+    role = asset.role.value if asset.role is not None else ""
+    if role in settings.quarantine_protected_roles:
+        return f"protected role: {role}"
+    cls = profile(asset)["device_class"]
+    if cls in settings.quarantine_protected_classes:
+        return f"protected device type: {cls}"
+    return None
+
+
+def _since(hours: int = 24) -> datetime:
+    return datetime.now(timezone.utc) - timedelta(hours=hours)
+
+
+def _auto_used(db: Session, site_id: Optional[str] = None) -> int:
+    q = select(func.count(QuarantineRequest.id)).where(
+        QuarantineRequest.trigger.in_(AUTO_TRIGGERS),
+        QuarantineRequest.requested_by == AUTO_ACTOR,
+        QuarantineRequest.status.in_([QuarantineStatus.APPLIED, QuarantineStatus.DRY_RUN,
+                                      QuarantineStatus.FAILED, QuarantineStatus.RELEASED]),
+        QuarantineRequest.requested_at >= _since())
+    if site_id is not None:
+        q = q.where(QuarantineRequest.site_id == site_id)
+    return db.scalar(q) or 0
+
+
+def _kev_candidates(db: Session) -> list[tuple[Asset, str, str, list[str]]]:
     if not settings.quarantine_propose_kev:
-        return 0
+        return []
     rows = db.execute(
         select(Finding.asset_id, Finding.cve_id)
         .join(CveIntel, CveIntel.cve_id == Finding.cve_id)
@@ -209,19 +254,122 @@ def propose_for_kev(db: Session) -> int:
     by_asset: dict[int, set[str]] = {}
     for asset_id, cve in rows:
         by_asset.setdefault(asset_id, set()).add(cve)
-    made = 0
-    for asset_id, cves in by_asset.items():
+    out = []
+    for asset_id, cves in sorted(by_asset.items()):
         asset = db.get(Asset, asset_id)
-        if (asset is None or asset.status != ApprovalStatus.APPROVED or is_meraki_asset(asset)
-                or open_request(db, asset_id)):
+        if asset is not None and asset.status == ApprovalStatus.APPROVED:
+            out.append((asset, "kev", f"Open finding on CISA's Known Exploited list: {', '.join(sorted(cves))}",
+                        sorted(cves)))
+    return out
+
+
+def _rogue_candidates(db: Session) -> list[tuple[Asset, str, str, list[str]]]:
+    if not settings.quarantine_rogue_vlans:
+        return []
+    now = datetime.now(timezone.utc)
+    assets = db.scalars(select(Asset).where(
+        Asset.status.in_([ApprovalStatus.PENDING_APPROVAL, ApprovalStatus.BYOD_PASSIVE_ONLY]),
+        Asset.vlan_id.in_(settings.quarantine_rogue_vlans),
+        Asset.first_seen <= now - timedelta(minutes=settings.quarantine_rogue_minutes),
+        Asset.last_seen >= now - timedelta(hours=1),
+    ).order_by(Asset.id)).all()
+    return [(a, "rogue", f"Unapproved device on business VLAN {a.vlan_id}", []) for a in assets]
+
+
+def _already_handled(db: Session, asset: Asset, trigger: str, cves: list[str]) -> bool:
+    if open_request(db, asset.id):
+        return True
+    prior = db.scalars(select(QuarantineRequest).where(QuarantineRequest.asset_id == asset.id)).all()
+    for r in prior:
+        if r.status == QuarantineStatus.DRY_RUN and _aware(r.requested_at) >= _since():
+            return True
+        # An admin said no (or released it): don't raise the same thing again
+        if r.status in (QuarantineStatus.REJECTED, QuarantineStatus.RELEASED) and (
+                trigger == "rogue" or set(r.cve_ids or []) >= set(cves)):
+            return True
+    return False
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _auto_policy(asset: Asset, trigger: str) -> Optional[tuple[str, Optional[str], str]]:
+    """Unapproved phones go to the guest policy when one is set; everything else gets the default."""
+    from app.gatekeeper.profile import profile
+    gp = settings.meraki_guest_group_policy_id
+    if trigger == "rogue" and gp and profile(asset)["device_class"] in BYOD_CLASSES:
+        return "Group policy", gp, f"Group policy {gp} (guest)"
+    return None
+
+
+def run_auto_quarantine(db: Session, client: Optional[MerakiClient] = None) -> dict:
+    """One pass over KEV findings and unapproved devices on restricted VLANs.
+
+    Returns counts plus 'events': (level, text) pairs to send to Teams/Slack/PagerDuty."""
+    mode = settings.quarantine_auto_mode
+    out = {"mode": mode, "blocked": 0, "dry_run": 0, "proposed": 0, "failed": 0, "events": []}
+    fleet_max = settings.quarantine_auto_fleet_daily_max
+    for asset, trigger, reason, cves in _kev_candidates(db) + _rogue_candidates(db):
+        if _already_handled(db, asset, trigger, cves):
             continue
-        # A request this device already had rejected for the same CVEs is not raised again
-        rejected = db.scalars(select(QuarantineRequest).where(
-            QuarantineRequest.asset_id == asset_id,
-            QuarantineRequest.status == QuarantineStatus.REJECTED)).all()
-        if any(set(r.cve_ids or []) >= cves for r in rejected):
+        name = f"{asset.hostname or asset.mac_address} ({asset.ip_address}) at {asset.site_id}"
+        protected = protected_reason(asset)
+        capped = None
+        if mode != "off" and not protected:
+            if _auto_used(db) >= fleet_max:
+                capped = f"fleet limit of {fleet_max} automatic blocks in 24 h reached"
+            elif _auto_used(db, asset.site_id) >= settings.quarantine_auto_store_daily_max:
+                capped = f"store limit of {settings.quarantine_auto_store_daily_max} automatic blocks in 24 h reached"
+        if mode == "off" or protected or capped:
+            req = request_quarantine(db, asset, reason + (f". Not blocked automatically: {protected or capped}"
+                                                          if protected or capped else ""), AUTO_ACTOR, cves)
+            req.trigger = trigger
+            out["proposed"] += 1
+            if protected or capped:
+                out["events"].append(("urgent", f"[APPROVAL NEEDED] {name}: {reason}. "
+                                                 f"Not blocked automatically ({protected or capped})."))
             continue
-        request_quarantine(db, asset, f"Open finding on CISA's Known Exploited list: {', '.join(sorted(cves))}",
-                           "aegis", sorted(cves))
-        made += 1
-    return made
+        req = request_quarantine(db, asset, reason, AUTO_ACTOR, cves)
+        req.trigger = trigger
+        policy = _auto_policy(asset, trigger)
+        if mode == "dry_run":
+            label = policy[2] if policy else _policy()[2]
+            req.status = QuarantineStatus.DRY_RUN
+            req.policy = label
+            req.result = f"Dry run: would have set policy '{label}'. Nothing sent to Meraki."
+            audit(db, AUTO_ACTOR, "quarantine_dry_run", f"asset:{asset.id}", request_id=req.id, reason=reason)
+            out["dry_run"] += 1
+            out["events"].append(("info", f"[DRY RUN] Would have quarantined {name}: {reason}."))
+            continue
+        approve(db, req, AUTO_ACTOR, client=client, policy=policy)
+        if req.status == QuarantineStatus.APPLIED:
+            out["blocked"] += 1
+            out["events"].append(("urgent", f"[QUARANTINED] {name}: {reason}. Policy: {req.policy}. "
+                                            f"Release it on the Quarantine page if this is wrong."))
+        else:
+            out["failed"] += 1
+            out["events"].append(("urgent", f"[QUARANTINE FAILED] {name}: {req.result}"))
+    db.flush()
+    return out
+
+
+def notify_quarantine(client, events: list[tuple[str, str]]) -> int:
+    """Teams/Slack for every event; PagerDuty for blocks, failures and approvals it needs."""
+    from app.alerts.dispatch import PAGERDUTY_URL, _post, teams_payload
+    if not events:
+        return 0
+    lines = [text for _, text in events]
+    sent = 0
+    if settings.teams_webhook_url:
+        sent += _post(client, settings.teams_webhook_url, teams_payload(lines, "AEGIS: quarantine"), "Teams")
+    if settings.slack_webhook_url:
+        sent += _post(client, settings.slack_webhook_url, {"text": "*AEGIS quarantine*\n" + "\n".join(lines)}, "Slack")
+    if settings.pagerduty_routing_key:
+        for level, text in events:
+            if level == "urgent":
+                sent += _post(client, PAGERDUTY_URL, {
+                    "routing_key": settings.pagerduty_routing_key, "event_action": "trigger",
+                    "payload": {"summary": text[:1024], "source": "aegis-hub", "severity": "critical"},
+                }, "PagerDuty")
+    return sent

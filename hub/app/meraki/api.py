@@ -31,6 +31,7 @@ class QuarantineOut(BaseModel):
     reason: str
     cve_ids: List[str] = []
     status: QuarantineStatus
+    trigger: Optional[str] = None
     requested_by: str
     requested_at: datetime
     decided_by: Optional[str] = None
@@ -47,7 +48,7 @@ def _out(db: Session, r: QuarantineRequest) -> QuarantineOut:
     a = db.get(Asset, r.asset_id)
     return QuarantineOut(id=r.id, asset_id=r.asset_id, site_id=r.site_id, mac_address=r.mac_address,
                          hostname=a.hostname if a else None, ip_address=a.ip_address if a else None,
-                         reason=r.reason, cve_ids=r.cve_ids or [], status=r.status,
+                         reason=r.reason, cve_ids=r.cve_ids or [], status=r.status, trigger=r.trigger,
                          requested_by=r.requested_by, requested_at=r.requested_at,
                          decided_by=r.decided_by, decided_at=r.decided_at, policy=r.policy, result=r.result)
 
@@ -79,6 +80,7 @@ def create_quarantine(body: QuarantineIn, request: Request,
     if service.is_meraki_asset(asset):
         raise HTTPException(400, "This is Meraki network gear; quarantine works on client devices")
     r = service.request_quarantine(db, asset, body.reason.strip(), admin.username)
+    r.trigger = r.trigger or "manual"
     return _out(db, r)
 
 
@@ -114,4 +116,9 @@ def release_quarantine(request_id: int, request: Request,
 @router.get("/meraki/status")
 def meraki_status(_admin: AdminUser = Depends(require_admin)):
     return {"configured": bool(settings.meraki_api_key and settings.meraki_org_id),
-            "quarantine_policy": service._policy()[2]}
+            "quarantine_policy": service._policy()[2],
+            "auto_mode": settings.quarantine_auto_mode,
+            "rogue_vlans": settings.quarantine_rogue_vlans,
+            "store_daily_max": settings.quarantine_auto_store_daily_max,
+            "fleet_daily_max": settings.quarantine_auto_fleet_daily_max,
+            "guest_policy": settings.meraki_guest_group_policy_id or None}

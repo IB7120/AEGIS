@@ -284,6 +284,7 @@ class QuarantineStatus(str, enum.Enum):
     FAILED = "FAILED"          # approved, but the Meraki call failed
     REJECTED = "REJECTED"      # an admin said no
     RELEASED = "RELEASED"      # was applied, policy set back to Normal
+    DRY_RUN = "DRY_RUN"        # automatic mode in dry-run: would have been blocked, nothing sent
 
 
 class QuarantineRequest(Base):
@@ -305,3 +306,4 @@ class QuarantineRequest(Base):
     network_id = Column(String(64), nullable=True)
     policy = Column(String(64), nullable=True)           # "Blocked" or "Group policy <id>"
     result = Column(Text, nullable=True)                  # Meraki's answer, or why nothing was sent
+    trigger = Column(String(16), nullable=True)           # manual, kev, rogue (None = before automatic mode)

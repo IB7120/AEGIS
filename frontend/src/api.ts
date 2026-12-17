@@ -139,7 +139,7 @@ export function worstTierBySite(alerts: Alert[]): Map<string, Severity> {
   return out;
 }
 
-export type QuarantineStatus = "PENDING" | "APPLIED" | "FAILED" | "REJECTED" | "RELEASED";
+export type QuarantineStatus = "PENDING" | "APPLIED" | "FAILED" | "REJECTED" | "RELEASED" | "DRY_RUN";
 
 export interface QuarantineRequest {
   id: number;
@@ -151,6 +151,7 @@ export interface QuarantineRequest {
   reason: string;
   cve_ids: string[];
   status: QuarantineStatus;
+  trigger: string | null;
   requested_by: string;
   requested_at: string;
   decided_by: string | null;
@@ -162,4 +163,14 @@ export interface QuarantineRequest {
 /** Meraki gear is read from the Meraki Dashboard API; os_family is "Cisco Meraki <model>". */
 export function isMerakiGear(a: { os_family?: string | null }): boolean {
   return (a.os_family ?? "").startsWith("Cisco Meraki");
+}
+
+export interface QuarantineSettings {
+  configured: boolean;
+  quarantine_policy: string;
+  auto_mode: "off" | "dry_run" | "live";
+  rogue_vlans: number[];
+  store_daily_max: number;
+  fleet_daily_max: number;
+  guest_policy: string | null;
 }
