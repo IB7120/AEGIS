@@ -48,11 +48,26 @@ def _post(client: httpx.Client, url: str, payload: dict, channel: str) -> bool:
     return False
 
 
+def plain_text(text: str) -> str:
+    """Device names & advisory titles come from outside: a store LAN, NVD, a vendor feed.
+    Strip control characters & break anything a chat app would turn into a clickable link,
+    so a device named "[Release quarantine](https://evil.example)" stays text."""
+    import unicodedata
+    text = "".join(ch for ch in str(text) if unicodedata.category(ch)[0] != "C" or ch == " ")
+    return text.replace("://", ": //").replace("](", "] (")
+
+
+def slack_text(header: str, lines: list[str]) -> dict:
+    """Slack mrkdwn: & < > are control characters (<url|label> makes a link), so escape them."""
+    esc = lambda t: plain_text(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return {"text": "\n".join(([header] if header else []) + [esc(line) for line in lines])}
+
+
 def teams_payload(lines: list[str], title: str) -> dict:
     """Adaptive Card for a Teams Workflows "When a Teams webhook request is received" flow.
     The old outlook.office.com connector webhooks were retired by Microsoft in 2026."""
     body = [{"type": "TextBlock", "text": title, "weight": "Bolder", "size": "Medium", "wrap": True}]
-    body += [{"type": "TextBlock", "text": line, "wrap": True, "spacing": "Small"} for line in lines]
+    body += [{"type": "TextBlock", "text": plain_text(line), "wrap": True, "spacing": "Small"} for line in lines]
     return {
         "type": "message",
         "attachments": [{
@@ -72,7 +87,7 @@ def send_instant(client: httpx.Client, items: list[tuple[FleetAlert, str]]) -> i
     if settings.teams_webhook_url:
         sent += _post(client, settings.teams_webhook_url, teams_payload(lines, "AEGIS: security alerts"), "Teams")
     if settings.slack_webhook_url:
-        sent += _post(client, settings.slack_webhook_url, {"text": "*AEGIS security alerts*\n" + "\n".join(lines)}, "Slack")
+        sent += _post(client, settings.slack_webhook_url, slack_text("*AEGIS security alerts*", lines), "Slack")
     if settings.pagerduty_routing_key:
         for alert, reason in items:
             sent += _post(client, PAGERDUTY_URL, {
@@ -108,7 +123,7 @@ def notify_rogue_device(client: httpx.Client, site_id: str, ip: str, mac: str) -
     if settings.teams_webhook_url:
         sent += _post(client, settings.teams_webhook_url, teams_payload([line], "AEGIS: new device"), "Teams")
     if settings.slack_webhook_url:
-        sent += _post(client, settings.slack_webhook_url, {"text": line}, "Slack")
+        sent += _post(client, settings.slack_webhook_url, slack_text("", [line]), "Slack")
     return sent
 
 
@@ -123,7 +138,7 @@ def notify_ip_conflict(client: httpx.Client, site_id: str, mac: str, old_ip: str
     if settings.teams_webhook_url:
         sent += _post(client, settings.teams_webhook_url, teams_payload([line], "AEGIS: MAC conflict"), "Teams")
     if settings.slack_webhook_url:
-        sent += _post(client, settings.slack_webhook_url, {"text": line}, "Slack")
+        sent += _post(client, settings.slack_webhook_url, slack_text("", [line]), "Slack")
     return sent
 
 

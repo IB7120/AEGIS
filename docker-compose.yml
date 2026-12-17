@@ -120,6 +120,8 @@ services:
     # sitting in a container that never uses them.
     environment:
       MERAKI_API_KEY: ""
+      MERAKI_READ_API_KEY: ""
+      MERAKI_WRITE_API_KEY: ""
       GEMINI_API_KEY: ""
       GOOGLE_APPLICATION_CREDENTIALS: ""
       VAULT_TOKEN: ""

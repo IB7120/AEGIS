@@ -115,7 +115,7 @@ def release_quarantine(request_id: int, request: Request,
 
 @router.get("/meraki/status")
 def meraki_status(_admin: AdminUser = Depends(require_admin)):
-    return {"configured": bool(settings.meraki_api_key and settings.meraki_org_id),
+    return {"configured": bool(settings.meraki_read_key and settings.meraki_org_id),
             "quarantine_policy": service._policy()[2],
             "auto_mode": settings.quarantine_auto_mode,
             "rogue_vlans": settings.quarantine_rogue_vlans,
