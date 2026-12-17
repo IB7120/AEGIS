@@ -108,7 +108,7 @@ export default function Overwatch() {
           const sev = worst(r.id);
           return (
             <button key={r.id} type="button" onClick={() => setRule(rule === r.id ? "" : r.id)} aria-pressed={rule === r.id}
-              className={`text-left ${rule === r.id ? "outline outline-2 outline-accent" : ""}`}>
+              className={`h-full text-left [&>*]:h-full ${rule === r.id ? "outline outline-2 outline-accent" : ""}`}>
               <Stat label={r.label} value={n} accent={n && sev ? SEV_TEXT[sev] : undefined} note={r.note} />
             </button>
           );
