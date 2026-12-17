@@ -145,6 +145,12 @@ class Settings(BaseSettings):
     # New devices one store may add per hour; more is a flood from a stolen agent or a MAC spoofer
     ingest_new_devices_per_site_hour: int = 300
 
+    # Copy every audit event to a syslog server/SIEM as one JSON line, so a copy lives off this
+    # host. Empty = no copy. RFC 5424 over TCP is more reliable than UDP for audit trails.
+    audit_syslog_host: str = ""
+    audit_syslog_port: int = 514
+    audit_syslog_protocol: Literal["udp", "tcp"] = "tcp"
+
     # Vulnerability news tab. Feeds are read every 30 minutes by the beat schedule.
     # Comma-separated source IDs to skip, e.g. "krebs,thehackernews". IDs are in app/news/feeds.py.
     # SecurityWeek answers the hub with HTTP 403 (it blocks non-browser clients), so it starts off.

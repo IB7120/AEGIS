@@ -1,11 +1,15 @@
 import enum
+import hashlib
+import json
+import logging
 from datetime import datetime, timezone
 import threading
 from functools import lru_cache
 from typing import Iterator, Optional
 
 from sqlalchemy import (
-    Boolean, Column, DateTime, Enum, Float, Integer, JSON, String, Text, UniqueConstraint, create_engine
+    Boolean, Column, DateTime, Enum, Float, Integer, JSON, String, Text, UniqueConstraint, create_engine,
+    select, text,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
@@ -275,11 +279,79 @@ class AuditEvent(Base):
     target = Column(String(255), nullable=True)
     client_ip = Column(String(45), nullable=True)
     detail = Column(JSON, default=dict)
+    # Hash chain: row_hash = SHA-256(prev_hash + this row's content). Editing or deleting any
+    # row breaks every hash after it; `python -m app.manage verify-audit` finds the break.
+    prev_hash = Column(String(64), nullable=True)
+    row_hash = Column(String(64), nullable=True, index=True)
+
+
+GENESIS_HASH = "0" * 64
+_audit_log = logging.getLogger("aegis.audit")
+_audit_log.setLevel(logging.INFO)
+_syslog_ready = False
+
+
+def _audit_syslog() -> None:
+    global _syslog_ready
+    if _syslog_ready:
+        return
+    _syslog_ready = True
+    from app.config import settings
+    if not settings.audit_syslog_host:
+        return
+    import socket
+    from logging.handlers import SysLogHandler
+    try:
+        handler = SysLogHandler(address=(settings.audit_syslog_host, settings.audit_syslog_port),
+                                facility=SysLogHandler.LOG_AUTH,
+                                socktype=socket.SOCK_STREAM if settings.audit_syslog_protocol == "tcp"
+                                else socket.SOCK_DGRAM)
+        handler.setFormatter(logging.Formatter("aegis-audit: %(message)s"))
+        _audit_log.addHandler(handler)
+    except OSError as exc:
+        logging.getLogger("dcc").error("Audit syslog %s unreachable: %s", settings.audit_syslog_host, exc)
+
+
+def audit_row_hash(prev_hash: str, at: datetime, actor: str, action: str, target: Optional[str],
+                   client_ip: Optional[str], detail: Optional[dict]) -> str:
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    body = json.dumps([at.astimezone(timezone.utc).isoformat(timespec="microseconds"), actor, action,
+                       target, client_ip, detail or {}], sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256((prev_hash + body).encode()).hexdigest()
 
 
 def audit(db: Session, actor: str, action: str, target: Optional[str] = None,
           client_ip: Optional[str] = None, **detail) -> None:
-    db.add(AuditEvent(actor=actor, action=action, target=target, client_ip=client_ip, detail=detail))
+    """Append one event to the hash-chained audit log (and to syslog when AUDIT_SYSLOG_HOST is set).
+
+    On Postgres a transaction-scoped advisory lock makes writers take turns, so every row
+    chains onto the one committed before it even with 4 API workers & the Celery workers."""
+    detail = json.loads(json.dumps(detail, default=str))     # what's hashed is what's stored
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(7311)"))
+    db.flush()
+    prev = db.scalar(select(AuditEvent.row_hash).order_by(AuditEvent.id.desc()).limit(1)) or GENESIS_HASH
+    at = _utcnow()
+    row_hash = audit_row_hash(prev, at, actor, action, target, client_ip, detail)
+    db.add(AuditEvent(at=at, actor=actor, action=action, target=target, client_ip=client_ip, detail=detail,
+                      prev_hash=prev, row_hash=row_hash))
+    db.flush()
+    _audit_syslog()
+    _audit_log.info(json.dumps({"at": at.isoformat(), "actor": actor, "action": action, "target": target,
+                                "client_ip": client_ip, "detail": detail, "hash": row_hash}, default=str))
+
+
+def verify_audit_chain(db: Session) -> tuple[int, Optional[int]]:
+    """Walks the log in id order. Returns (rows checked, id of the first bad row or None)."""
+    prev, n = GENESIS_HASH, 0
+    for row in db.scalars(select(AuditEvent).order_by(AuditEvent.id)).yield_per(1000):
+        n += 1
+        if row.prev_hash != prev or row.row_hash != audit_row_hash(
+                prev, row.at, row.actor, row.action, row.target, row.client_ip, row.detail):
+            return n, row.id
+        prev = row.row_hash
+    return n, None
 
 
 def get_db() -> Iterator[Session]:

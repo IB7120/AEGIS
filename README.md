@@ -179,6 +179,17 @@ cd frontend && npm ci && npm run dev   # proxies /api to a hub you run with uvic
 
 CI (`.github/workflows/ci.yml`) runs the hub, agent & frontend checks, verifies the Alembic migrations match the models on Postgres 16, and builds all 3 images.
 
+### Supply chain
+
+- `hub/requirements.lock` & `site-agent/requirements.lock` pin every Python package, dependencies of dependencies included, to SHA-256 hashes. The images & CI install them with `pip install --require-hashes`, so a package replaced on PyPI fails the build. After changing `requirements.txt`, regenerate the lock: `uv pip compile --python-version 3.12 --generate-hashes requirements.txt -o requirements.lock` (Dependabot's pip PRs only touch `requirements.txt`, so regenerate the lock on those too).
+- Base images are pinned by digest, GitHub Actions by commit SHA.
+- CI's `dependencies` job runs `pip-audit` on both locks & `npm audit --audit-level=high` on the dashboard, on every push, every PR & every Monday morning.
+- `.github/dependabot.yml` opens weekly update PRs for pip, npm, Docker images, Compose images & Actions.
+
+### Audit log integrity
+
+Every audit row stores the SHA-256 of the row before it, so changing or deleting any row breaks the chain from that point. `python -m app.manage verify-audit` walks it & names the first bad row (exit code 3). On Postgres a trigger refuses UPDATE, DELETE & TRUNCATE on `audit_events`. The database owner could drop that trigger, which is why the chain exists, & why a copy off the box matters: set `AUDIT_SYSLOG_HOST` (& `AUDIT_SYSLOG_PORT`, `AUDIT_SYSLOG_PROTOCOL`) to send each event as one JSON line to your SIEM.
+
 ### Load tests
 
 Two scripts in `tools/loadtest/` check the hub at fleet size. Both need a running Postgres; neither is part of CI.

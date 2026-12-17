@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Mondays 8 AM Sydney: catches a new CVE in a locked package even when nothing was pushed
+  schedule:
+    - cron: "0 21 * * 0"
 
 permissions:
   contents: read
@@ -29,13 +32,14 @@ jobs:
       SECRET_KEY: ci-only-secret-key-that-is-at-least-32-chars
       REDIS_URL: redis://localhost:6379/0
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: hub/requirements.txt
-      - run: pip install -r requirements.txt
+          cache-dependency-path: hub/requirements.lock
+      # The same hash-locked set the image installs
+      - run: pip install --require-hashes -r requirements.lock
       - name: Unit tests (SQLite) with coverage
         # 83% on 15 Dec 2026; the floor stops it sliding back
         run: pytest -q --cov=app --cov-report=term --cov-fail-under=80
@@ -52,11 +56,11 @@ jobs:
       run:
         working-directory: site-agent
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
-      - run: pip install -r requirements.txt pytest
+      - run: pip install --require-hashes -r requirements.lock && pip install pytest
       - run: pytest -q
 
   frontend:
@@ -65,8 +69,8 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           cache: npm
@@ -74,11 +78,28 @@ jobs:
       - run: npm ci
       - run: npm run build
 
+  dependencies:
+    # Known vulnerabilities in what we ship: every locked Python package & the dashboard's npm tree
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "22"
+      - run: pip install pip-audit==2.10.1
+      - run: pip-audit --strict --require-hashes -r hub/requirements.lock
+      - run: pip-audit --strict --require-hashes -r site-agent/requirements.lock
+      - run: npm audit --audit-level=high
+        working-directory: frontend
+
   images:
     runs-on: ubuntu-24.04
     needs: [hub, agent, frontend]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - run: docker build --target api -t aegis-hub-api ./hub
       - run: docker build --target worker -t aegis-hub-worker ./hub
       - run: docker build -t aegis-agent ./site-agent

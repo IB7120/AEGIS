@@ -12,6 +12,7 @@
   python -m app.manage seed-demo                       (sample stores, findings & alerts)
   python -m app.manage clear-demo
   python -m app.manage admin-count                     (used by setup.sh)
+  python -m app.manage verify-audit                    (checks the audit log's hash chain)
   python -m app.manage check-llm                       (one test call to the configured Gemini endpoint)
 
 create-admin reads the password from DCC_ADMIN_PASSWORD if set (used by setup.sh),
@@ -39,6 +40,16 @@ def main(argv: list[str]) -> int:
             print(f"LLM check failed: {exc}")
             return 1
         return 0
+    if argv == ["verify-audit"]:
+        from app.database import verify_audit_chain
+        with get_sessionmaker()() as db:
+            checked, bad = verify_audit_chain(db)
+        if bad is None:
+            print(f"Audit log intact: {checked} events, hash chain unbroken.")
+            return 0
+        print(f"AUDIT LOG TAMPERED: the chain breaks at event id {bad} (row {checked}). "
+              "That row, or one before it, was changed or deleted.")
+        return 3
     if argv == ["admin-count"]:
         with get_sessionmaker()() as db:
             print(len(db.scalars(select(AdminUser.id)).all()))

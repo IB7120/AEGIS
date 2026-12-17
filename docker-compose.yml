@@ -22,7 +22,7 @@ x-app: &app
 services:
   postgres:
     <<: *hardened
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585
     # The entrypoint fixes data-folder ownership, then drops to the postgres user
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     environment:
@@ -40,7 +40,7 @@ services:
 
   redis:
     <<: *hardened
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     # Runs as the image's redis user from the start (the sh -c wrapper below would otherwise keep
     # root, which without DAC_OVERRIDE can't write its own /data). Needs no capabilities.
     user: redis
