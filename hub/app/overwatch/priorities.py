@@ -138,7 +138,61 @@ def ranked(db: Session, site_id: Optional[str] = None) -> list[dict]:
             "news": [n for c in g["cve_ids"] for n in news.get(c, [])],
         })
 
+    items.extend(_attack_items(db, site_id))
+
     items.sort(key=lambda i: (-i["score"], not i["kev"], -len(i["site_ids"]), i["title"]))
     for n, item in enumerate(items, start=1):
         item["rank"] = n
     return items
+
+
+# An attack in progress outranks patch work: a scanner inside a store or a stolen admin
+# password needs a person in minutes, a missing patch in days
+ATTACK_SCORE = {("honeytoken", "CRITICAL"): 100.0, ("stolen_password", "CRITICAL"): 100.0,
+                ("lan_sweep", "CRITICAL"): 99.0, ("hub_probe", "HIGH"): 95.0, ("lan_sweep", "HIGH"): 85.0}
+ATTACK_NEXT_STEP = {
+    "hub_probe": "Find the machine at this address. If it isn't your own scanner, isolate it, then dismiss "
+                 "here to lift the block. Add your scanner to ATTACK_ALLOW_IPS so it isn't flagged again.",
+    "honeytoken": "Someone read the fake /.env and tried its credentials. Isolate the source machine now.",
+    "stolen_password": "Change this user's password now (python -m app.manage set-password) and check "
+                       "where they reuse it. The TOTP code is what stopped the login.",
+    "lan_sweep": "Find the device on the switch port or in Meraki by its MAC and unplug or quarantine it, "
+                 "unless IT is running a scan there.",
+}
+
+
+def _attack_items(db: Session, site_id: Optional[str]) -> list[dict]:
+    from app.attackwatch import HUB, event_out
+    from app.database import SecurityEvent
+
+    since = datetime.now(timezone.utc) - timedelta(days=7)
+    q = select(SecurityEvent).where(SecurityEvent.status == "open", SecurityEvent.alerted_at.is_not(None),
+                                    SecurityEvent.last_seen >= since)
+    if site_id:
+        q = q.where(SecurityEvent.site_id == site_id)
+    out = []
+    for row in db.scalars(q).all():
+        ev = event_out(row)
+        out.append({
+            "key": f"attack-{row.id}",
+            "kind": "attack",
+            "source": "attackwatch",
+            "rule": row.kind,
+            "severity": row.severity,
+            "score": ATTACK_SCORE.get((row.kind, row.severity), 90.0),
+            "title": ev["summary"],
+            "detail": ev["summary"],
+            "cve_ids": [],
+            "kev": False,
+            "epss": 0.0,
+            "patch_available": None,
+            "site_ids": [row.site_id],
+            "devices": 1 if row.site_id != HUB else 0,
+            "device": {"hostname": None, "mac_address": row.source_mac, "asset_id": (row.indicators or {}).get("asset_id")},
+            "attack": {"id": row.id, "source_ip": row.source_ip, "samples": ev["samples"],
+                       "user_agents": ev["user_agents"], "blocked_until": ev["blocked_until"],
+                       "first_seen": ev["first_seen"], "last_seen": ev["last_seen"], "hits": row.hits},
+            "next_step": ATTACK_NEXT_STEP.get(row.kind, ""),
+            "news": [],
+        })
+    return out

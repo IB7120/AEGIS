@@ -169,6 +169,18 @@ Every login, failed login, bulk approval, alert status change, PCI export, agent
 
 Account commands: `set-password`, `set-role`, `enable-mfa`, `disable-mfa`, `disable-admin`, `revoke-sessions`, all `python -m app.manage <command> <username>`.
 
+## Attack watch
+
+Built against the playbooks in [ARTEX](https://github.com/BaaRai/ARTEX), an open-source team of LLM agents that runs ffuf, nuclei, bbot, curl & a headless browser against a target. A person using the dashboard leaves none of the marks those tools leave, so AEGIS counts them.
+
+- **Tripwire paths.** The dashboard uses hash routes (`#/alerts`), so a browser only ever asks nginx for `/`, `/index.html` & `/assets/*`. Every other path goes to the hub's tripwire & answers 404. Paths from scanner wordlists (`/.env`, `/.git/config`, `/swagger.json`, `/graphql`, `/mcp`, `/v1/chat/completions`, `/wp-admin`, backups) score 10 points; any other guess scores 1.
+- **API behaviour.** Unknown `/api/` routes, 405 method swaps, 422 fuzzed input, writes without the dashboard's header, injection strings (`../`, `$ne`, `' or 1=1`, `${jndi:`, OAST callback domains), bearer tokens on dashboard routes, `X-Forwarded-For`-style headers, scanner User-Agents without a session, & failed logins each add points.
+- **Route map hidden.** Without a session, an unknown `/api/` route answers 401 like a real one, so a wordlist can't tell which routes exist.
+- **Alert & block.** 20 points inside 10 minutes raises one alert (Teams, Slack & the Overwatch list) & refuses that IP's API calls for 60 minutes. Dismiss it on the Overwatch page to lift the block (audited). `ATTACK_ALLOW_IPS` exempts your own scanner.
+- **Bait credentials.** `/.env` serves a fake file. Its admin password & Meraki key are unique to the install (derived from `SECRET_KEY`); anyone who logs in with that password or sends that key anywhere raises a CRITICAL alert & is blocked. Turn off with `ATTACK_HONEYTOKENS=false` before a third-party pen test if you'd rather they didn't report it.
+- **Stolen password.** Three wrong TOTP codes after the right password inside an hour raise a CRITICAL alert: whoever is typing has the password.
+- **Scans inside a store.** The site agent watches ARP requests. One MAC asking for 25+ addresses in 60 s (nmap, a TCP connect scan, an agent's scanner) is reported to `/api/v1/ingest/event`. An unapproved device scanning is CRITICAL, an approved PC HIGH; approved store routers & `SWEEP_IGNORE_MACS` are skipped.
+
 ## Development
 
 ```sh

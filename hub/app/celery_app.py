@@ -288,6 +288,14 @@ def notify_ip_conflict(site_id: str, mac: str, old_ip: str, new_ip: str, hostnam
 
 
 @celery.task
+def notify_security(line: str, title: str, severity: str = "HIGH") -> int:
+    from app.alerts.dispatch import notify_security_event
+
+    with _http() as client:
+        return notify_security_event(client, line, title, severity)
+
+
+@celery.task
 def run_full_cycle():
     """Intel -> scan -> match/alert, each step only after the previous one finishes."""
     return build_cycle(_scannable_sites()).apply_async().id

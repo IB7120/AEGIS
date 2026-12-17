@@ -116,7 +116,9 @@ def test_many_ips_guessing_one_user_locks_it(client):
     assert login(client, ip="10.0.5.20").status_code == 429
 
 
-def test_one_ip_spraying_usernames_is_locked(client):
+def test_one_ip_spraying_usernames_is_locked(client, monkeypatch):
+    # The hub's own lockout, on its own. Attack watch would block this IP first (test_attackwatch.py).
+    monkeypatch.setattr("app.config.settings.attack_watch_enabled", False)
     for n in range(20):
         login(client, username=f"user{n}", password="wrong", ip="203.0.113.50")
     assert login(client, ip="203.0.113.50").status_code == 429
