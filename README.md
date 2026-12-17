@@ -30,11 +30,20 @@ Re-running `setup.sh` is safe. It keeps `.env`, the certificates & existing admi
 |---|---|
 | `postgres` | Assets, findings, alerts, advisories, tokens (Postgres 16) |
 | `redis` | Celery broker, plus short-lived LLM proxy context (1 hour TTL) |
-| `hub-api` | FastAPI over HTTPS, reachable only inside the Docker network. Runs `alembic upgrade head` on start |
+| `hub-api` | FastAPI over HTTPS, reachable only inside the Docker network. Runs `alembic upgrade head` on start. No nmap in this image |
 | `celery-worker` | Threat-intel refresh, scans, matching, alerts, AI remediation. The nightly cycle runs one scan task per store, 4 stores at a time; evaluate starts once every store has finished |
-| `celery-beat` | Schedule: full cycle 01:00, KEV refresh every 2 hours 07:20 to 19:20, digest 07:00 (Australia/Sydney) |
+| `celery-beat` | Holds no API keys. Schedule: full cycle 01:00, KEV refresh every 2 hours 07:20 to 19:20, digest 07:00 (Australia/Sydney) |
 | `frontend` | nginx: the React dashboard on port 3000, and the store-agent gateway on 8443 that checks client certificates |
 | `site-agent` | One per store, from `docker-compose.agent.yml`. Needs `NET_RAW` only |
+
+### Container hardening
+
+- Three Docker networks: `edge` (nginx & hub-api), `data` (Postgres, Redis & the hub containers; no route out) and `egress` (the worker's way to the feeds, Meraki, Gemini & store networks). nginx can't open a connection to Postgres or Redis.
+- Every container runs with `cap_drop: ALL` & `no-new-privileges`; Postgres & Redis get back only the 3 to 5 capabilities their entrypoints need to drop to their own users. The hub containers & nginx have read-only root filesystems with a 64 MB `/tmp`. nginx runs as uid 101.
+- Only `ca.crt`, `hub.crt` & `hub.key` are mounted into containers. The CA private key lives in `ca/ca.key`, which nothing mounts; older installs have it moved there by `setup.sh` or `issue-agent-cert.sh`. Back it up offline.
+- Redis refuses `CONFIG`, `DEBUG` & `MODULE`, so its password alone can't write files or load code.
+- nginx sends a strict Content-Security-Policy (no script from anywhere but the dashboard's own origin), HSTS, `frame-ancestors 'none'`, nosniff & `Referrer-Policy: no-referrer`, hides its version, & rate-limits login to 10 a minute per IP. The dashboard port no longer forwards agent reports; only the agent port does.
+- Set `AEGIS_BIND` in `.env` to the management interface's IP so ports 3000 & 8443 don't listen on every network the host is on.
 
 ## Adding a store
 

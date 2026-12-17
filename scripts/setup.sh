@@ -45,6 +45,11 @@ if [ ! -f certs/hub.crt ]; then
   sh scripts/gen-dev-certs.sh "${HUB_DNS:-hub.internal.retail.local}"
 else
   echo "Keeping existing certificates in certs/."
+  if [ -f certs/ca.key ] && [ ! -f ca/ca.key ]; then
+    mkdir -p ca && chmod 700 ca && mv certs/ca.key ca/ca.key
+    [ -f certs/ca.srl ] && mv certs/ca.srl ca/ca.srl
+    echo "Moved the CA key from certs/ to ca/ (no container mounts ca/)."
+  fi
 fi
 
 # 3. Build and start. --wait blocks until every healthcheck passes.
