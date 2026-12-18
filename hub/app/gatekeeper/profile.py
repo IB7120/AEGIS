@@ -20,6 +20,10 @@ ANDROID_DHCP = "1,3,6,15,26,28,51,58,59,43"
 # (pattern on the vendor name, device class); first match wins
 VENDOR_CLASSES = [
     (r"verifone|ingenico|pax technology", "Payment terminal"),
+    # Before "Network device": Hikvision and Dahua also make switches and NVRs, but a store
+    # device with their prefix is almost always a camera or recorder
+    (r"hikvision|ezviz|dahua|axis communications|hanwha|samsung techwin|vivotek|uniview|"
+     r"avigilon|mobotix|reolink|amcrest|lorex|swann|bosch security|pelco|milesight", "IP camera"),
     (r"zebra|epson|brother|ricoh|canon|lexmark|xerox|kyocera", "Printer"),
     (r"cisco|juniper|fortinet|ubiquiti|meraki|aruba|routerboard|mikrotik|netgear|tp-link|palo alto", "Network device"),
     (r"vmware|xensource|qemu|parallels|microsoft corp", "Virtual machine"),

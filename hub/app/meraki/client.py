@@ -1,14 +1,19 @@
-"""Minimal Cisco Meraki Dashboard API v1 client: the four calls AEGIS uses.
+"""Minimal Cisco Meraki Dashboard API v1 client: only the calls AEGIS uses.
 
   GET  /organizations/{org}/networks
   GET  /organizations/{org}/devices                    (firmware, model, serial per device)
+  GET  /organizations/{org}/devices/availabilities     (online/offline/alerting/dormant)
   PUT  /networks/{net}/clients/{mac}/policy            (quarantine and release)
+  GET  /networks/{net}/clients/{mac}                   (which switch and port a client is on)
+  GET  /devices/{serial}/clients                       (who else shares that port)
+  GET  /devices/{serial}/switch/ports/{port}           (port type and current VLAN)
+  PUT  /devices/{serial}/switch/ports/{port}           (VLAN change and revert)
 
 Paging follows the Link: rel=next header. A 429 waits for Retry-After, as Meraki asks.
 """
 import time
 from typing import Iterator, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -76,3 +81,27 @@ class MerakiClient:
         if group_policy_id:
             body["groupPolicyId"] = group_policy_id
         return self._request("PUT", f"/networks/{network_id}/clients/{mac.lower()}/policy", json=body).json()
+
+    def availabilities(self, org_id: str, product_types: Optional[list[str]] = None) -> list[dict]:
+        params: dict = {"perPage": 1000}
+        if product_types:
+            params["productTypes[]"] = product_types
+        return list(self._pages(f"/organizations/{org_id}/devices/availabilities", params))
+
+    def network_client(self, network_id: str, mac: str) -> dict:
+        return self._request("GET", f"/networks/{network_id}/clients/{quote(mac.lower(), safe='')}").json()
+
+    def device_clients(self, serial: str, timespan: int = 86400) -> list[dict]:
+        return self._request("GET", f"/devices/{quote(serial, safe='')}/clients",
+                             params={"timespan": timespan}).json()
+
+    def switch_port(self, serial: str, port_id: str) -> dict:
+        return self._request("GET", self._port_path(serial, port_id)).json()
+
+    def set_switch_port_vlan(self, serial: str, port_id: str, vlan: int) -> dict:
+        return self._request("PUT", self._port_path(serial, port_id), json={"vlan": int(vlan)}).json()
+
+    @staticmethod
+    def _port_path(serial: str, port_id: str) -> str:
+        # Serials and port IDs come back from Meraki itself, but they still go into a URL path
+        return f"/devices/{quote(serial, safe='')}/switch/ports/{quote(str(port_id), safe='')}"

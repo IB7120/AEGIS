@@ -108,7 +108,11 @@ export async function postJson<T = unknown>(url: string, body: unknown): Promise
     body: JSON.stringify(body),
   });
   if (resp.status === 401) throw new Unauthorized();
-  if (!resp.ok) throw new Error(`${url} returned HTTP ${resp.status}`);
+  if (!resp.ok) {
+    // The hub explains refusals in "detail" (e.g. why a VLAN change can't go ahead); show that
+    const detail = await resp.json().then((b) => b?.detail).catch(() => null);
+    throw new Error(typeof detail === "string" ? detail : `${url} returned HTTP ${resp.status}`);
+  }
   return resp.json() as Promise<T>;
 }
 
@@ -173,4 +177,63 @@ export interface QuarantineSettings {
   store_daily_max: number;
   fleet_daily_max: number;
   guest_policy: string | null;
+}
+
+export interface Camera {
+  asset_id: number;
+  site_id: string;
+  hostname: string | null;
+  ip_address: string;
+  mac_address: string;
+  vlan_id: number | null;
+  source: "meraki" | "agent";
+  make: string;
+  model: string | null;
+  firmware: string | null;
+  approval: string | null;
+  health: "online" | "offline" | "alerting" | "dormant";
+  health_source: "meraki" | "agent";
+  last_seen: string | null;
+  open_findings: number;
+  kev_findings: number;
+  camera_vlans: number[];
+  wrong_vlan: boolean;
+  vlan_change: { id: number; status: VlanChangeStatus; to_vlan: number; to_label: string | null } | null;
+}
+
+export interface CamerasResponse {
+  summary: { total: number; online: number; offline: number; wrong_vlan: number; with_kev: number; with_findings: number; sites: number };
+  cameras: Camera[];
+  offline_minutes: number;
+}
+
+export type VlanChangeStatus = "PENDING" | "APPLIED" | "FAILED" | "REJECTED" | "REVERTED";
+
+export interface VlanChange {
+  id: number;
+  asset_id: number;
+  site_id: string;
+  mac_address: string;
+  hostname: string | null;
+  ip_address: string | null;
+  to_vlan: number;
+  to_label: string | null;
+  from_vlan: number | null;
+  reason: string;
+  status: VlanChangeStatus;
+  requested_by: string;
+  requested_at: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  switch_name: string | null;
+  switch_serial: string | null;
+  port_id: string | null;
+  result: string | null;
+}
+
+export interface VlanProfiles {
+  profiles: { name: string; vlan: number }[];
+  camera_vlans: number[];
+  configured: boolean;
+  meraki_configured: boolean;
 }

@@ -90,7 +90,7 @@ def sync_devices(db: Session, client: MerakiClient, org_id: str) -> dict:
         asset.hostname = d.get("name") or d.get("serial")
         asset.os_family = f"{MERAKI_OS_PREFIX} {d.get('model') or ''}".strip()
         asset.os_release = d.get("firmware")
-        asset.role = AssetRole.STORE_ROUTER
+        asset.role = AssetRole.CAMERA if d.get("productType") == "camera" else AssetRole.STORE_ROUTER
         # The controller's own inventory is trusted: no approval queue for it
         asset.status = ApprovalStatus.APPROVED
         asset.auth_scan_eligible = False
@@ -100,7 +100,33 @@ def sync_devices(db: Session, client: MerakiClient, org_id: str) -> dict:
         asset.last_scan_at = now
         asset.last_scan_error = None if cpe else f"firmware not readable: {d.get('firmware')!r}"
     db.flush()
-    return {"networks": len(nets), "added": added, "updated": updated, "skipped": skipped}
+    out = {"networks": len(nets), "added": added, "updated": updated, "skipped": skipped}
+    try:
+        out["status_updated"] = sync_status(db, client, org_id, nets)
+    except MerakiError as e:
+        # Health is a bonus on top of the firmware inventory; a failure here mustn't lose that
+        log.warning("Meraki device availability pull failed: %s", e)
+        out["status_error"] = str(e)[:300]
+    return out
+
+
+def sync_status(db: Session, client: MerakiClient, org_id: str, nets: dict) -> int:
+    """online / offline / alerting / dormant per Meraki device (refreshed by Meraki every 5 min)."""
+    now = datetime.now(timezone.utc)
+    n = 0
+    for d in client.availabilities(org_id):
+        net = nets.get(((d.get("network") or {}).get("id")) or "")
+        mac = (d.get("mac") or "").upper()
+        if net is None or not mac:
+            continue
+        asset = db.scalars(select(Asset).where(Asset.site_id == _site_for(net), Asset.mac_address == mac)).one_or_none()
+        if asset is None:
+            continue
+        asset.device_status = str(d.get("status") or "")[:16] or None
+        asset.device_status_at = now
+        n += 1
+    db.flush()
+    return n
 
 
 def run_sync(db: Session) -> dict:

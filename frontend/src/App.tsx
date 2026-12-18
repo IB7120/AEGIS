@@ -11,6 +11,8 @@ import AssetsPage from "./pages/Assets";
 import Quarantine from "./pages/Quarantine";
 import Overwatch from "./pages/Overwatch";
 import News from "./pages/News";
+import Cameras from "./pages/Cameras";
+import Vlans from "./pages/Vlans";
 
 function LoginForm({ onLogin }: { onLogin: (username: string) => void }) {
   const [username, setUsername] = useState("");
@@ -141,6 +143,8 @@ const TITLES: Record<string, string> = {
   assets: "Asset inventory",
   approvals: "Approval queue",
   quarantine: "Quarantine",
+  cameras: "Cameras",
+  vlans: "VLAN changes",
 };
 
 function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
@@ -191,6 +195,12 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
     case "quarantine":
       content = <Quarantine key={hash} fleet={fleet} />;
       break;
+    case "cameras":
+      content = <Cameras key={hash} fleet={fleet} />;
+      break;
+    case "vlans":
+      content = <Vlans key={hash} fleet={fleet} />;
+      break;
     case "topology":
       content = <Topology fleet={fleet} />;
       break;
@@ -225,6 +235,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
             <NavItem to="news" label="Vulnerability news" active={page === "news"} />
             <NavItem to="sites" label="Sites" active={page === "sites"} count={fleet.sites.length} />
             <NavItem to="topology" label="Site topology" active={page === "topology"} />
+            <NavItem to="cameras" label="Cameras" active={page === "cameras"} />
           </NavGroup>
           <NavGroup title="Assets">
             <NavItem to="assets" label="Inventory" active={page === "assets"} />
@@ -233,6 +244,8 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
           </NavGroup>
           <NavGroup title="Respond">
             <NavItem to="quarantine" label="Quarantine" active={page === "quarantine"} count={fleet.quarantinePending.length}
+              countTone="border-sev-high/70 text-sev-high" />
+            <NavItem to="vlans" label="VLAN changes" active={page === "vlans"} count={fleet.vlanPending.length}
               countTone="border-sev-high/70 text-sev-high" />
           </NavGroup>
           <NavGroup title="Compliance">
