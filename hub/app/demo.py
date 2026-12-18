@@ -13,11 +13,13 @@ rebuild_alerts code the nightly cycle runs, so the demo exercises the real pipel
   python -m app.manage seed-demo     (adds the demo rows)
   python -m app.manage clear-demo    (removes them again)
 """
+from datetime import datetime, timedelta, timezone
+
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.database import (Advisory, ApprovalStatus, Asset, AssetRole, CveIntel, FleetAlert,
-                          Finding, MerakiNetwork, QuarantineRequest)
+                          Finding, MerakiNetwork, QuarantineRequest, VlanChange)
 from app.meraki.service import MERAKI_OS_PREFIX, firmware_cpe, propose_for_kev
 from app.overwatch import demo as overwatch_demo
 from app.pipeline import match_asset, rebuild_alerts, record_findings
@@ -66,7 +68,15 @@ MERAKI_GEAR = [
     ("wireless", "MR36", "wireless-29-5-1", "mr"),
 ]
 MERAKI_OUI = "9C:E3:30"   # Cisco Meraki
-DEMO_CVES = [a[0] for a in ADVISORIES] + [a[0] for a in MERAKI_ADVISORIES]
+# Cameras. CVE-2021-36260 is real: unauthenticated command injection in the web server of
+# many Hikvision cameras (CVSS 9.8, on CISA's KEV list since January 2022, EPSS 0.998). The
+# model and version range are a DEMO range, not Hikvision's full list.
+CAMERA_CVE = ("CVE-2021-36260", 9.8, "Hikvision camera web server: an unauthenticated attacker on the "
+              "network can send a crafted message and run commands as root on the camera")
+CAMERA_PRODUCT = "hikvision:ds-2cd2143g0-i_firmware"
+CAMERA_DEMO_RANGE = ("0", "5.5.800")
+HIKVISION_OUI, DAHUA_OUI, AXIS_OUI = "0C:75:D2", "74:C9:29", "B8:A4:4F"
+DEMO_CVES = [a[0] for a in ADVISORIES] + [a[0] for a in MERAKI_ADVISORIES] + [CAMERA_CVE[0]]
 
 # Real jammy versions: an unpatched 2022 install, and one with every fix above
 OLD = {"openssl": "3.0.2-0ubuntu1.7", "sudo": "1.9.9-1ubuntu2.1",
@@ -92,13 +102,60 @@ def _asset(site, n, role, status, ip, mac=None, **kw) -> Asset:
     return Asset(site_id=site, mac_address=mac, ip_address=ip, role=role, status=status, **kw)
 
 
+def seed_cameras(db: Session) -> dict:
+    """Cameras for the demo stores: Meraki MV and third-party, one dark, one on the till VLAN,
+    one with an exploited web-server bug. Safe to run on an install seeded before cameras."""
+    if db.scalars(select(Asset).where(Asset.site_id.like(f"{DEMO_PREFIX}%"),
+                                      Asset.mac_address.like(f"{HIKVISION_OUI}%"))).first():
+        return {"skipped": "demo cameras already present"}
+    now = datetime.now(timezone.utc)
+    if db.scalars(select(Advisory).where(Advisory.advisory_id == f"{DEMO_PREFIX}CAM-{CAMERA_CVE[0]}")).first() is None:
+        db.add(Advisory(source="nvd", advisory_id=f"{DEMO_PREFIX}CAM-{CAMERA_CVE[0]}", cve_ids=[CAMERA_CVE[0]],
+                        ecosystem="cpe", package=CAMERA_PRODUCT, scheme="generic",
+                        introduced=CAMERA_DEMO_RANGE[0], fixed=CAMERA_DEMO_RANGE[1],
+                        cvss_score=CAMERA_CVE[1], summary=CAMERA_CVE[2]))
+    if db.get(CveIntel, CAMERA_CVE[0]) is None:
+        db.add(CveIntel(cve_id=CAMERA_CVE[0], in_kev=True, epss=0.998, kev_date_added="2022-01-10"))
+    cams = []
+    for i, site in enumerate(SITES[1:], start=1):
+        # Meraki MV: firmware and online/offline come from the Dashboard API
+        fw = "camera-5-2"
+        cams.append(Asset(site_id=site, mac_address=f"{MERAKI_OUI}:{i:02X}:50:01", ip_address=f"10.{i}.50.2",
+                          hostname=f"mv-{i:03d}-entrance", os_family=f"{MERAKI_OS_PREFIX} MV13", os_release=fw,
+                          role=AssetRole.CAMERA, status=ApprovalStatus.APPROVED, criticality=6, vlan_id=50,
+                          cpes=[firmware_cpe("camera", fw)], device_status="offline" if i == 2 else "online",
+                          device_status_at=now, last_seen=now, first_seen=now - timedelta(days=200)))
+        # Third-party cameras found by the store agent
+        old_fw = i == 1
+        hik_cpe = f"cpe:2.3:o:{CAMERA_PRODUCT}:{'5.5.0' if old_fw else '5.7.3'}:*:*:*:*:*:*:*"
+        cams.append(Asset(site_id=site, mac_address=f"{HIKVISION_OUI}:{i:02X}:50:02",
+                          ip_address=f"10.{i}.20.40" if i == 1 else f"10.{i}.50.3",
+                          hostname=f"cam-{i:03d}-stockroom", role=AssetRole.CAMERA, status=ApprovalStatus.APPROVED,
+                          criticality=6, vlan_id=20 if i == 1 else 50, cpes=[hik_cpe], banner_cpes=[hik_cpe],
+                          os_release=f"V{'5.5.0' if old_fw else '5.7.3'}",
+                          last_seen=now - timedelta(hours=3) if i == 3 else now, first_seen=now - timedelta(days=120)))
+        cams.append(Asset(site_id=site, mac_address=f"{AXIS_OUI}:{i:02X}:50:03", ip_address=f"10.{i}.50.4",
+                          hostname=f"axis-{i:03d}-registers", role=AssetRole.CAMERA, status=ApprovalStatus.APPROVED,
+                          criticality=6, vlan_id=50, last_seen=now, first_seen=now - timedelta(days=90)))
+    # A camera somebody plugged into the staff VLAN without asking
+    cams.append(Asset(site_id="DEMO-STORE-002", mac_address=f"{DAHUA_OUI}:02:50:09", ip_address="10.2.40.77",
+                      hostname="IPC-HDW2431", vlan_id=40, status=ApprovalStatus.PENDING_APPROVAL,
+                      role=AssetRole.UNKNOWN, last_seen=now, first_seen=now - timedelta(hours=5)))
+    db.add_all(cams)
+    db.flush()
+    findings = sum(record_findings(db, a, match_asset(db, a))[0]
+                   for a in cams if a.status == ApprovalStatus.APPROVED and a.cpes)
+    rebuild_alerts(db)
+    db.commit()
+    return {"cameras": len(cams), "findings": findings}
+
+
 def seed(db: Session) -> dict:
     if db.scalars(select(Asset).where(Asset.site_id.like(f"{DEMO_PREFIX}%"))).first():
-        # An install seeded before overwatch existed still gets the vendor records
-        added = overwatch_demo.seed(db)
-        if "skipped" not in added:
-            return {"skipped": "demo data already present", "overwatch": added}
-        return {"skipped": "demo data already present"}
+        # An install seeded before overwatch or cameras existed still gets those rows
+        added = {"overwatch": overwatch_demo.seed(db), "cameras": seed_cameras(db)}
+        added = {k: v for k, v in added.items() if "skipped" not in v}
+        return {"skipped": "demo data already present", **added}
 
     for cve, pkg, fixed, prio, summary in ADVISORIES:
         db.add(Advisory(source="osv", advisory_id=f"{DEMO_PREFIX}UBUNTU-{cve}", cve_ids=[cve],
@@ -155,8 +212,9 @@ def seed(db: Session) -> dict:
     proposed = propose_for_kev(db)
     db.commit()
     overwatch = overwatch_demo.seed(db)
+    cams = seed_cameras(db)
     return {"sites": len(SITES), "assets": len(assets), "findings": findings, "alerts": len(alerts),
-            "quarantine_proposed": proposed, "overwatch": overwatch}
+            "quarantine_proposed": proposed, "overwatch": overwatch, "cameras": cams}
 
 
 def clear(db: Session) -> dict:
@@ -164,6 +222,7 @@ def clear(db: Session) -> dict:
     demo_assets = select(Asset.id).where(Asset.site_id.like(f"{DEMO_PREFIX}%"))
     f = db.execute(delete(Finding).where(Finding.asset_id.in_(demo_assets))).rowcount
     db.execute(delete(QuarantineRequest).where(QuarantineRequest.site_id.like(f"{DEMO_PREFIX}%")))
+    db.execute(delete(VlanChange).where(VlanChange.site_id.like(f"{DEMO_PREFIX}%")))
     db.execute(delete(MerakiNetwork).where(MerakiNetwork.site_id.like(f"{DEMO_PREFIX}%")))
     a = db.execute(delete(Asset).where(Asset.site_id.like(f"{DEMO_PREFIX}%"))).rowcount
     # The CVEs are real, so only drop alerts that cover nothing but demo sites

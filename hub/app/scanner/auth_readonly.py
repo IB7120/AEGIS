@@ -249,6 +249,10 @@ def pci_status(asset: Asset) -> tuple[str, str]:
     if asset.role == AssetRole.PRINTER:
         return PCI_CANNOT_ACCEPT, ("Network/receipt printer: no authenticated OS interface for package "
                                    "inventory; probing raw print ports crashes spoolers.")
+    if asset.role == AssetRole.CAMERA:
+        return PCI_CANNOT_ACCEPT, ("Security camera: embedded firmware with no authenticated OS interface "
+                                   "for package inventory. Covered by firmware version matching and kept "
+                                   "off cardholder-data VLANs (Overwatch flags a camera on the wrong VLAN).")
     if asset.status == ApprovalStatus.PENDING_APPROVAL or asset.role in (None, AssetRole.UNKNOWN):
         return PCI_PENDING, "Not yet classified by an administrator."
     if asset.role in AUTH_ELIGIBLE_ROLES:

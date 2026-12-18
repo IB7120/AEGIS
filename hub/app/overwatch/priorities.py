@@ -4,6 +4,7 @@ Sources folded in:
   AEGIS scans       open fleet alerts from the nightly cycle (packages, Windows builds, routers)
   Meraki firmware   the same alerts where every affected device is Meraki gear
   Tool gaps         SentinelOne / NinjaOne cross-checks (rules.py)
+  Cameras           offline cameras and cameras on the wrong VLAN (cameras.py)
   News              stories naming an item's CVE are attached to it; they don't rank on their own
 
 Ranking: the alert's composite risk score (KEV, EPSS, exposure, criticality, vendor floor)
@@ -120,7 +121,7 @@ def ranked(db: Session, site_id: Optional[str] = None) -> list[dict]:
         items.append({
             "key": f"gap-{g['rule']}-{g['site_id']}-{g['asset_id'] or g['hostname'] or g['mac_address']}",
             "kind": "tool_gap",
-            "source": "crosscheck",
+            "source": "cameras" if g["rule"].startswith("camera_") else "crosscheck",
             "rule": g["rule"],
             "severity": g["severity"],
             "score": GAP_SCORE.get(g["severity"], 15.0) + (10.0 if g["cve_ids"] else 0.0),

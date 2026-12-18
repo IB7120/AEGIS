@@ -6,7 +6,7 @@ import { ApprovalTag, deviceLabel, Button, EmptyState, PageHeader, searchInput, 
 
 const PAGE = 50;
 export const APPROVABLE_ROLES = ["Store Router", "POS Back-of-House System", "Head Office Server", "Retail Workstation"];
-const ROLES = ["Head Office Server", "Store Router", "POS Back-of-House System", "Retail Workstation", "Network Printer", "BYOD Mobile/Laptop", "Unclassified Device"];
+const ROLES = ["Head Office Server", "Store Router", "POS Back-of-House System", "Retail Workstation", "Network Printer", "BYOD Mobile/Laptop", "Security Camera", "Unclassified Device"];
 const STATUSES: { value: ApprovalStatus; label: string }[] = [
   { value: "PENDING_APPROVAL", label: "Pending" },
   { value: "APPROVED", label: "Approved" },

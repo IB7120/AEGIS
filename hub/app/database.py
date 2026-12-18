@@ -36,6 +36,7 @@ class AssetRole(str, enum.Enum):
     WORKSTATION = "Retail Workstation"
     PRINTER = "Network Printer"
     BYOD_MOBILE = "BYOD Mobile/Laptop"
+    CAMERA = "Security Camera"
     UNKNOWN = "Unclassified Device"
 
 
@@ -86,6 +87,10 @@ class Asset(Base):
     pending_ip_since = Column(DateTime(timezone=True), nullable=True)
     ip_changed_at = Column(DateTime(timezone=True), nullable=True)     # last confirmed move
     ip_conflict_at = Column(DateTime(timezone=True), nullable=True)    # MAC seen at two IPs at once
+    # Health from the vendor console (Meraki: online, offline, alerting, dormant). None for
+    # devices no console reports on; their health is how recently a store agent saw them.
+    device_status = Column(String(16), nullable=True)
+    device_status_at = Column(DateTime(timezone=True), nullable=True)
     first_seen = Column(DateTime(timezone=True), default=_utcnow)
     last_seen = Column(DateTime(timezone=True), default=_utcnow)
 
@@ -410,6 +415,35 @@ class QuarantineRequest(Base):
     policy = Column(String(64), nullable=True)           # "Blocked" or "Group policy <id>"
     result = Column(Text, nullable=True)                  # Meraki's answer, or why nothing was sent
     trigger = Column(String(16), nullable=True)           # manual, kev, rogue (None = before automatic mode)
+
+
+class VlanChange(Base):
+    """Moving a wired device to another VLAN by changing its Meraki switch port.
+
+    Same rule as quarantine: nothing is sent to Meraki until a full admin approves. The port
+    and the VLAN it had are recorded on approval so the change can be put back exactly.
+    Status is a plain string (PENDING, APPLIED, FAILED, REJECTED, REVERTED) so a new state
+    never needs a Postgres enum migration."""
+    __tablename__ = "vlan_changes"
+
+    id = Column(Integer, primary_key=True)
+    asset_id = Column(Integer, index=True, nullable=False)
+    site_id = Column(String(64), index=True, nullable=False)
+    mac_address = Column(String(17), nullable=False)
+    to_vlan = Column(Integer, nullable=False)
+    to_label = Column(String(64), nullable=True)          # profile name, e.g. "Cameras"
+    from_vlan = Column(Integer, nullable=True)             # the port's VLAN before the change
+    reason = Column(Text, nullable=False)
+    status = Column(String(16), default="PENDING", nullable=False, index=True)
+    requested_by = Column(String(64), nullable=False)
+    requested_at = Column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    decided_by = Column(String(64), nullable=True)
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+    network_id = Column(String(64), nullable=True)
+    switch_serial = Column(String(32), nullable=True)
+    switch_name = Column(String(255), nullable=True)
+    port_id = Column(String(16), nullable=True)
+    result = Column(Text, nullable=True)
 
 
 # --- Attack watch ------------------------------------------------------------

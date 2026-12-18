@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { ago, getJson, isMerakiGear, Unauthorized, type Asset, type Finding, type QuarantineRequest } from "../api";
+import { ago, getJson, isMerakiGear, Unauthorized, type Asset, type Finding, type QuarantineRequest, type VlanChange, type VlanProfiles } from "../api";
 import { QuarantineButton } from "./Quarantine";
+import { VlanButton } from "./Vlans";
 import { groupAlerts } from "../alertGroups";
 import type { Fleet } from "../fleet";
 import { href, hrefQ } from "../router";
@@ -11,6 +12,8 @@ export default function Site({ fleet, siteId }: { fleet: Fleet; siteId: string }
   const [assets, setAssets] = useState<Asset[] | null>(null);
   const [findings, setFindings] = useState<Finding[] | null>(null);
   const [quarantine, setQuarantine] = useState<QuarantineRequest[]>([]);
+  const [vlanChanges, setVlanChanges] = useState<VlanChange[]>([]);
+  const [profiles, setProfiles] = useState<VlanProfiles["profiles"]>([]);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const summary = fleet.sites.find((s) => s.site_id === siteId);
@@ -19,10 +22,12 @@ export default function Site({ fleet, siteId }: { fleet: Fleet; siteId: string }
     let live = true;
     const q = encodeURIComponent(siteId);
     Promise.all([getJson<Asset[]>(`/api/v1/assets?site_id=${q}`), getJson<Finding[]>(`/api/v1/findings?site_id=${q}`),
-      getJson<QuarantineRequest[]>("/api/v1/quarantine")])
-      .then(([a, f, qr]) => {
+      getJson<QuarantineRequest[]>("/api/v1/quarantine"), getJson<VlanChange[]>("/api/v1/vlan-changes"),
+      getJson<VlanProfiles>(`/api/v1/vlan-profiles?site_id=${q}`)])
+      .then(([a, f, qr, vc, vp]) => {
         if (live) {
-          setAssets(a); setFindings(f); setError(null);
+          setAssets(a); setFindings(f); setError(null); setProfiles(vp.profiles);
+          setVlanChanges(vc.filter((c) => c.site_id === siteId && ["PENDING", "APPLIED", "FAILED"].includes(c.status)));
           setQuarantine(qr.filter((r) => r.site_id === siteId && ["PENDING", "APPLIED", "FAILED"].includes(r.status)));
         }
       })
@@ -90,7 +95,7 @@ export default function Site({ fleet, siteId }: { fleet: Fleet; siteId: string }
           <table className="w-full text-sm">
             <thead className="border-b border-line">
               <tr><th className={th}>Status</th><th className={th}>Hostname</th><th className={th}>IP address</th><th className={th}>MAC address</th>
-                <th className={th}>Role</th><th className={th}>Device</th><th className={`${th} text-right`}>Findings</th><th className={th}>Last seen</th><th className={th}>Response</th></tr>
+                <th className={th}>Role</th><th className={th}>VLAN</th><th className={th}>Device</th><th className={`${th} text-right`}>Findings</th><th className={th}>Last seen</th><th className={th}>Response</th></tr>
             </thead>
             <tbody>
               {assets.map((a) => (
@@ -100,6 +105,7 @@ export default function Site({ fleet, siteId }: { fleet: Fleet; siteId: string }
                   <td className={`${td} font-mono text-xs`}>{a.ip_address}</td>
                   <td className={`${td} font-mono text-xs`}>{a.mac_address}</td>
                   <td className={`${td} text-xs`}>{a.role}</td>
+                  <td className={`${td} text-xs tabular-nums text-ink-muted`}>{a.vlan_id ?? "?"}</td>
                   {isMerakiGear(a) ? (
                     <td className={`${td} text-xs text-ink-muted`} title="Read from the Meraki Dashboard API">
                       {a.os_family}<div className="font-mono text-ink-faint">firmware {a.os_release}</div>
@@ -110,9 +116,15 @@ export default function Site({ fleet, siteId }: { fleet: Fleet; siteId: string }
                   <td className={`${td} text-right tabular-nums ${a.open_findings ? "text-ink" : "text-ink-faint"}`}>{a.open_findings}</td>
                   <td className={`${td} text-xs text-ink-muted`} title={a.last_seen ?? undefined}>{ago(a.last_seen)}</td>
                   <td className={td}>
-                    {a.status === "APPROVED" && !isMerakiGear(a) && (
-                      <QuarantineButton asset={a} existing={quarantine.find((r) => r.asset_id === a.id)}
-                        onDone={() => { setTick((t) => t + 1); fleet.refresh(); }} />
+                    {!isMerakiGear(a) && (
+                      <div className="flex flex-col items-start gap-1">
+                        {a.status === "APPROVED" && (
+                          <QuarantineButton asset={a} existing={quarantine.find((r) => r.asset_id === a.id)}
+                            onDone={() => { setTick((t) => t + 1); fleet.refresh(); }} />
+                        )}
+                        <VlanButton asset={a} existing={vlanChanges.find((c) => c.asset_id === a.id)} profiles={profiles}
+                          onDone={() => { setTick((t) => t + 1); fleet.refresh(); }} />
+                      </div>
                     )}
                   </td>
                 </tr>
