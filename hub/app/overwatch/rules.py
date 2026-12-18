@@ -10,6 +10,7 @@ Rule IDs match the plan doc:
   kev_unpatched   NinjaOne patch pending or failed 7+ days, and it fixes a CISA KEV CVE
   unmanaged       unapproved device that neither SentinelOne nor NinjaOne knows
   not_on_network  device in NinjaOne that no AEGIS store agent has seen
+  camera_offline, camera_wrong_vlan   security cameras (see app/cameras.py)
 """
 from __future__ import annotations
 
@@ -177,6 +178,9 @@ def compute_gaps(db: Session, site_id: Optional[str] = None, now: Optional[datet
             detail=f"NinjaOne still lists {r.hostname or r.external_id} at this store; no AEGIS agent has seen it.",
             next_step="Find the device or retire it in NinjaOne so it stops counting as managed.",
         ))
+
+    from app.cameras import camera_gaps
+    gaps.extend(Gap(**g) for g in camera_gaps(db, site_id=site_id, now=now))
 
     gaps.sort(key=lambda g: (SEVERITY_ORDER.get(g.severity, 9), g.site_id, g.hostname or ""))
     return [g.as_dict() for g in gaps]

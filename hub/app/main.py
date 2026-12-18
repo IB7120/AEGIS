@@ -91,6 +91,10 @@ from app.meraki.api import router as meraki_router  # noqa: E402
 
 app.include_router(meraki_router)
 
+from app.cameras_api import router as cameras_router  # noqa: E402
+
+app.include_router(cameras_router)
+
 from app.news.api import router as news_router  # noqa: E402
 
 app.include_router(news_router)

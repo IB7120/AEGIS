@@ -44,6 +44,11 @@ class FakeMeraki:
                                   json=[{"networkId": "N_1", "mac": "9c:e3:30:00:00:01", "productType": "appliance",
                                          "firmware": "MX 18.107.2", "model": "MX67", "name": "mx-1",
                                          "lanIp": "10.42.1.1"}])
+        if path.endswith("/devices/availabilities"):
+            return httpx.Response(200, json=[{"mac": "9c:e3:30:00:00:01", "network": {"id": "N_1"},
+                                              "productType": "appliance", "serial": "Q-1", "status": "online"},
+                                             {"mac": "9c:e3:30:00:00:02", "network": {"id": "N_1"},
+                                              "productType": "wireless", "serial": "Q-2", "status": "offline"}])
         if "/clients/" in path and path.endswith("/policy"):
             return httpx.Response(200, json={"devicePolicy": "Blocked"})
         return httpx.Response(404)
@@ -58,11 +63,13 @@ def test_sync_pages_upserts_and_matches(session_factory):
         db.add(Advisory(source="nvd", advisory_id="T-1", cve_ids=["CVE-2024-20498"], ecosystem="cpe",
                         package="cisco:meraki_mx_firmware", scheme="generic", introduced="16.2", fixed="18.211.4"))
         r = service.sync_devices(db, fake.client(), "O_1")
-        assert r == {"networks": 1, "added": 2, "updated": 0, "skipped": 0}
+        assert r == {"networks": 1, "added": 2, "updated": 0, "skipped": 0, "status_updated": 2}
         assert service.sync_devices(db, fake.client(), "O_1")["updated"] == 2
         mx = db.scalars(select(Asset).where(Asset.hostname == "mx-1")).one()
         assert mx.site_id == "STORE-042" and mx.status == ApprovalStatus.APPROVED
         assert mx.mac_address == "9C:E3:30:00:00:01" and mx.os_family == "Cisco Meraki MX67"
+        assert mx.device_status == "online"
+        assert db.scalars(select(Asset).where(Asset.hostname == "ap-1")).one().device_status == "offline"
         assert [m.cve_id for m in match_asset(db, mx)] == ["CVE-2024-20498"]
         # Never handed to nmap/SSH: a scan would overwrite the firmware CPE
         assert mx not in scannable_assets(db)

@@ -29,8 +29,12 @@ def test_each_rule_fires_where_planted(session_factory):
     assert [g["hostname"] for g in kev] == ["ws-001-1"] and kev[0]["cve_ids"] == ["CVE-2024-38193"]
     assert kev[0]["severity"] == "CRITICAL"
     assert [g["hostname"] for g in by["not_on_network"]] == ["ws-001-old"]
-    assert len(by["unmanaged"]) == 3                       # one pending device per demo store
-    assert set(by) == {"no_edr", "edr_silent", "kev_unpatched", "not_on_network", "unmanaged"}
+    # one pending device per demo store, plus the Dahua camera plugged into store 2's staff VLAN
+    assert len(by["unmanaged"]) == 4
+    assert sorted(g["hostname"] for g in by["camera_offline"]) == ["cam-003-stockroom", "mv-002-entrance"]
+    assert sorted(g["hostname"] for g in by["camera_wrong_vlan"]) == ["IPC-HDW2431", "cam-001-stockroom"]
+    assert set(by) == {"no_edr", "edr_silent", "kev_unpatched", "not_on_network", "unmanaged",
+                       "camera_offline", "camera_wrong_vlan"}
 
 
 def test_gaps_sorted_worst_first_and_site_filter(session_factory):
@@ -85,7 +89,7 @@ def test_api_requires_login_and_returns_gaps(admin):
     with admin.session_factory() as db:
         demo.seed(db)
     r = admin.get("/api/v1/overwatch/gaps")
-    assert r.status_code == 200 and len(r.json()) == 7
+    assert r.status_code == 200 and len(r.json()) == 12
     src = {s["source"]: s for s in admin.get("/api/v1/overwatch/sources").json()}
     assert src["sentinelone"]["devices"] == 10 and src["ninjaone"]["devices"] == 7
     admin.cookies.clear()

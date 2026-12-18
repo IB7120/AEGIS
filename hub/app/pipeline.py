@@ -382,7 +382,7 @@ def rebuild_alerts(db: Session) -> list[tuple[FleetAlert, str]]:
                 reason = f"escalated {alert.severity} to {g['severity']}"
                 if alert.status == AlertStatus.SNOOZED:
                     alert.status = AlertStatus.NEW
-            elif in_kev and not alert.in_kev:
+            elif in_kev and not alert.in_cisa_kev:
                 reason = "added to CISA KEV"
         alert.title = title
         alert.headline = alert_headline(g["packages"], g["summary"], g["cve"])

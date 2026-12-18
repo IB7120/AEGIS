@@ -6,7 +6,7 @@ import { EmptyState, PageHeader, Panel, SEV_TEXT, SeverityTag, Stat, Tag, search
 // One ranked list of what to fix first, across every source AEGIS watches: its own
 // scans, Meraki firmware, the SentinelOne / NinjaOne cross-checks, attack watch, with news attached.
 // The hub ranks; this page shows the order and lets you narrow it.
-type Source = "aegis" | "meraki" | "crosscheck" | "attackwatch";
+type Source = "aegis" | "meraki" | "crosscheck" | "cameras" | "attackwatch";
 
 interface NewsRef { title: string; url: string | null; source: string; published_at: string | null }
 
@@ -41,13 +41,14 @@ export interface Priority {
 interface SourceHealth { source: string; devices: number; last_pull: string | null }
 
 const SOURCE_LABEL: Record<Source, string> = {
-  aegis: "AEGIS scan", meraki: "Meraki firmware", crosscheck: "Tool gap", attackwatch: "Attack watch",
+  aegis: "AEGIS scan", meraki: "Meraki firmware", crosscheck: "Tool gap", cameras: "Cameras", attackwatch: "Attack watch",
 };
-const SOURCES: Source[] = ["attackwatch", "aegis", "meraki", "crosscheck"];
+const SOURCES: Source[] = ["attackwatch", "aegis", "meraki", "crosscheck", "cameras"];
 const SOURCE_NOTE: Record<Source, string> = {
   aegis: "Packages, Windows builds & routers the hub scanned",
   meraki: "Switch, AP & MX firmware from the Meraki API",
   crosscheck: "Where SentinelOne, NinjaOne & AEGIS disagree",
+  cameras: "Cameras that are dark or on the wrong VLAN",
   attackwatch: "Scanners probing the hub, scans inside stores, stolen passwords",
 };
 const TOOL_LABEL: Record<string, string> = { aegis: "AEGIS", sentinelone: "SentinelOne", ninjaone: "NinjaOne" };
@@ -116,7 +117,11 @@ function Detail({ p, onDone }: { p: Priority; onDone: () => void }) {
           <dd>{p.site_ids.map((s, i) => <span key={s}>{i > 0 && ", "}<a href={href("sites", s)} className="font-mono text-accent-strong hover:underline">{s}</a></span>)}</dd>
         </dl>
       )}
-      {p.seen_by && <SeenBy seen={p.seen_by} />}
+      {p.seen_by && p.source === "crosscheck" && <SeenBy seen={p.seen_by} />}
+      {p.source === "cameras" && (
+        <p className="text-xs"><a href={hrefQ(["cameras"], { site: p.site_ids[0] })} className="text-accent-strong hover:underline">
+          {p.rule === "camera_wrong_vlan" ? "Move it on the Cameras page" : "Open the Cameras page"}</a></p>
+      )}
       <p><span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Next step </span>{p.next_step}</p>
       {p.news.length > 0 && (
         <div>
@@ -185,7 +190,7 @@ export default function Overwatch() {
 
   const critical = all.filter((p) => p.severity === "CRITICAL").length;
   const kev = all.filter((p) => p.kev).length;
-  const gaps = all.filter((p) => p.kind === "tool_gap").length;
+  const gaps = all.filter((p) => p.source === "crosscheck").length;
   const attacks = all.filter((p) => p.kind === "attack").length;
   const inNews = all.filter((p) => p.news.length > 0).length;
   const sites = new Set(all.flatMap((p) => p.site_ids)).size;

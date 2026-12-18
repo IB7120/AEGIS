@@ -137,6 +137,17 @@ class Settings(BaseSettings):
     quarantine_protected_classes: List[str] = ["Payment terminal", "Network device", "Printer"]
     quarantine_protected_macs: List[str] = []
 
+    # VLAN changes. Named VLANs an admin can move a wired device to, as JSON:
+    #   VLAN_PROFILES={"POS": 20, "Staff": 40, "Cameras": 50, "Guest": 99}
+    # Empty = VLAN changes are off for real stores (DEMO- stores use a built-in demo set).
+    # Only these VLANs can be picked, so a typo can't drop a till onto a VLAN that doesn't exist.
+    vlan_profiles: dict[str, int] = {}
+    # VLANs cameras belong on. A camera seen on any other VLAN is flagged in Overwatch.
+    # Empty = any profile whose name contains "camera".
+    camera_vlans: List[int] = []
+    # A camera no console reports on counts as offline when no store agent has seen it this long
+    camera_offline_minutes: int = 60
+
     # An approved device's scan target only moves to a new IP after the new IP has been reported
     # for this long and the old one has gone quiet. A MAC answering on two IPs is a conflict.
     ip_move_confirm_minutes: int = 10
